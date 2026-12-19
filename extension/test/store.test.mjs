@@ -173,7 +173,7 @@ test("pack_builds_zip", async (t) => {
         writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), version }, null, 2) + "\n");
         const r = pack(root);
         assert.notEqual(r.status, 0);
-        assert.deepEqual(distOf(root), []);
+        assert.ok(!existsSync(path.join(root, "dist")), "no dist/ at all");
         assert.ok(/version/.test(r.stderr), r.stderr);
       });
     }
@@ -243,7 +243,7 @@ test("pack_refuses_secrets", async (t) => {
       plant(path.join(root, "extension"));
       const r = pack(root);
       assert.notEqual(r.status, 0);
-      assert.deepEqual(distOf(root), [], "no zip and no partial file");
+      assert.ok(!existsSync(path.join(root, "dist")), "no dist/ at all: nothing is written before the checks pass");
       assert.ok(r.stderr.includes(named), r.stderr);
       assert.ok(!r.stderr.includes(MARK) && !r.stdout.includes(MARK), "the file's content is not printed");
     });
@@ -275,6 +275,12 @@ test("listing_complete", async (t) => {
     assert.ok([...lines[0]].length <= 132, `${[...lines[0]].length} characters: ${lines[0]}`);
     assert.ok([...lines[0]].length >= 40, "says something");
   });
+  await t.test("the manifest's description is the summary, word for word", () => {
+    const summary = s.get("Summary").trim();
+    assert.equal(typeof MANIFEST.description, "string", "the manifest has a description");
+    assert.equal(MANIFEST.description, summary, "the store shows the manifest's description as the summary");
+    assert.ok([...MANIFEST.description].length <= 132, "at most 132 characters");
+  });
   await t.test("one justification for each permission in the manifest, checked both ways", () => {
     const j = sections(s.get("Permission justifications"), "### ");
     assert.deepEqual([...j.keys()].sort(), [...MANIFEST.permissions].sort());
@@ -297,6 +303,7 @@ test("listing_complete", async (t) => {
   await t.test("the privacy answers match the privacy policy", () => {
     const p = s.get("Privacy practices");
     assert.match(p, /Website content: Yes\b/);
+    assert.match(p, /Web history: Yes\b/, "the shared tab's address is read to check its site, so web history is declared");
     for (const k of ["Web history", "User activity", "Personally identifiable information", "Health information",
       "Financial and payment information", "Authentication information", "Personal communications", "Location"]) {
       assert.match(p, new RegExp(k + ": "), "an answer for " + k);
@@ -322,7 +329,8 @@ test("privacy_policy_present", async (t) => {
   const s = sections(md);
   await t.test("it names what is read", () => {
     const r = s.get("What it reads") || "";
-    for (const re of [/text/, /structure/, /screenshot/i, /only (a|one|the) tab you share/i, /sites you allowed/i, /debugger bar/i]) {
+    for (const re of [/text/, /structure/, /screenshot/i, /only (a|one|the) tab you share/i, /sites you allowed/i, /debugger bar/i,
+      /address/, /web history/i]) {
       assert.match(r, re);
     }
   });

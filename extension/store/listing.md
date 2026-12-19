@@ -1,6 +1,10 @@
 # ADE Browser: Chrome Web Store listing
 
-The text for the store's dashboard (story BX11). Brave installs from the same listing, as "Add to Brave".
+For the owner: upload the zip from bin/pack as a draft first, which gives the store id; press Submit only once BX5 and
+BX6 (reading and acting) are merged.
+
+The text for the store's dashboard (story BX11). Brave installs from the same listing, as "Add to Brave". The summary
+is also the manifest's description, which the store shows from the package.
 
 ## Summary
 Lets your ADE agent read and act in one tab you share, on sites you allow. It needs ADE running on the same computer.
@@ -59,7 +63,8 @@ No. All of ADE Browser's code is in the package. It loads no code from elsewhere
 Data usage, one answer for each kind of data the dashboard lists:
 - Website content: Yes. The text, structure and screenshots of the one tab you share, on sites you allowed, read when
   your ADE agent asks.
-- Web history: No. It keeps no history; it reads only the shared tab's current address, to check it against your sites.
+- Web history: Yes. The shared tab's address, read to check it against the sites you allowed; its site goes to the ADE
+  hub with the share. It keeps no history and reads no other tab's address.
 - User activity: No. It does not watch your clicks, keys, scrolling or network traffic.
 - Personally identifiable information: No, not as such. If a page you share shows it, it is part of that page's
   website content.

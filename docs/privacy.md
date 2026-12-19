@@ -10,8 +10,9 @@ asks, ADE Browser reads that tab's:
 - structure: the page's accessibility tree, such as its headings, links and buttons;
 - screenshots, taken when the agent asks for one.
 
-It also reads the shared tab's address, to check it against the sites you allowed. When you click its button, the popup
-reads the address of the tab you are on, to show its site; that stays in the browser unless you share the tab.
+It also reads the shared tab's address, to check it against the sites you allowed, and tells the ADE hub its site when
+you share it. The store counts this as web history; ADE Browser keeps none. When you click its button, the popup reads
+the address of the tab you are on, to show its site; that stays in the browser unless you share the tab.
 
 The browser's debugger bar ("started debugging this browser") shows the whole time a tab is shared. Cancel on that
 bar, Stop in the popup, closing the tab or locking the screen ends the share.
