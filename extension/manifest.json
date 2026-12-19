@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "ADE Browser",
+  "version": "0.1.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAs/tiDttXIvcJucIt0JPqCPUiDmuMo48OQNby4XoNiZ8oC0xUZEpd0QfXo6E+WEkkjCBzcau2jpMCKr1uJtFBpDB38j0hpHeiq4tsDTCoxc14EChtN8da4YBIhd+dvhJTHFCtjC1aNnkHwED5+c7bYGmLPUVyfEBleWGWQHOZvJSQ52V1ThcPHCAovV91A5mUkOQjM74F5rCkiDO+Gzj+OU2Gnl7LjljYa6xGgpSfj5KOfsLjjP9obZ7eKJU8suONLtpzU9L5tTY2/ZU5mPgSPukK9Z7hYpAMIG9GyvCwrUDngV8BQvxFEif/HcMnXaJHqzBronVCo3PGgFyyg5zqywIDAQAB",
+  "permissions": [
+    "debugger",
+    "storage",
+    "nativeMessaging",
+    "activeTab",
+    "idle"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "ADE Browser"
+  }
+}

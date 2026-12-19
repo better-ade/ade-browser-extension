@@ -1,0 +1,66 @@
+// story BX1, AC6: every CDP call passes an allowlist of methods; callFunctionOn only runs a function the extension ships
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { ALLOWED, FIXED_FUNCTIONS, checkCdp } from "../cdp-policy.js";
+import { createBackground } from "../background.js";
+import { CHROME_NAV, HUB, WAITING, settle, world } from "./fakes.mjs";
+
+const LIST = [
+  "Accessibility.getFullAXTree", "DOM.getBoxModel", "DOM.scrollIntoViewIfNeeded", "DOM.focus", "DOM.resolveNode",
+  "Input.dispatchMouseEvent", "Input.dispatchKeyEvent", "Input.insertText",
+  "Page.enable", "Page.captureScreenshot", "Page.navigate", "Page.getNavigationHistory",
+  "Page.navigateToHistoryEntry", "Runtime.callFunctionOn",
+];
+const REFUSED = [
+  "Runtime.evaluate", "Runtime.compileScript", "Runtime.runScript", "Page.addScriptToEvaluateOnNewDocument",
+  "Fetch.enable", "Fetch.fulfillRequest", "Fetch.continueRequest", "Network.getCookies", "Network.getAllCookies",
+  "Network.setCookie", "Storage.getCookies", "Storage.clearDataForOrigin", "Target.createTarget", "Target.attachToTarget",
+  "Target.setAutoAttach", "Debugger.enable", "Debugger.setScriptSource", "Browser.close", "Browser.getVersion",
+  "Browser.grantPermissions", "page.navigate", "Page.navigate ", "", "constructor", "toString", "__proto__",
+];
+
+test("cdp_policy_allowlist", async (t) => {
+  await t.test("the allowed set is exactly the story's list, and frozen", () => {
+    assert.equal(ALLOWED.length, LIST.length);
+    assert.deepEqual([...ALLOWED].sort(), [...LIST].sort());
+    assert.ok(Object.isFrozen(ALLOWED));
+    assert.ok(Object.isFrozen(FIXED_FUNCTIONS));
+    assert.throws(() => { ALLOWED.push("Runtime.evaluate"); }, TypeError);
+    assert.throws(() => { FIXED_FUNCTIONS.mine = "function () {}"; }, TypeError);
+    for (const m of LIST.filter((m) => m !== "Runtime.callFunctionOn")) assert.doesNotThrow(() => checkCdp(m, {}), m);
+  });
+  await t.test("everything else is refused", () => {
+    for (const m of REFUSED) assert.throws(() => checkCdp(m, {}), /^Error: not allowed/, JSON.stringify(m));
+    for (const m of [undefined, null, 1, {}, ["Page.enable"]]) assert.throws(() => checkCdp(m, {}), /not allowed/);
+  });
+  await t.test("callFunctionOn runs only a function the extension ships", () => {
+    // BX1 ships none: BX6 and BX9 add each one, in a reviewed change
+    assert.deepEqual(Object.keys(FIXED_FUNCTIONS), []);
+    for (const fd of ["function () { return document.cookie; }", "() => 1", "", " ", undefined, null, 42, {}]) {
+      assert.throws(() => checkCdp("Runtime.callFunctionOn", { functionDeclaration: fd, objectId: "1" }), /not allowed/);
+    }
+    assert.throws(() => checkCdp("Runtime.callFunctionOn"), /not allowed/);
+    assert.throws(() => checkCdp("Runtime.callFunctionOn", null), /not allowed/);
+  });
+  await t.test("a refused method never reaches Chrome", async () => {
+    const w = world({ send: () => ({}) });
+    const raw = Object.freeze({ raw: (ctx, a) => ctx.cdp(a.method, a.params) });
+    const bg = createBackground(w.chrome, w.port, { navigator: CHROME_NAV, commands: raw });
+    w.host(WAITING);
+    await bg.share(7, HUB, "projects/a", "K7Q2");
+    let id = 0;
+    for (const method of ["Runtime.evaluate", "Network.getCookies", "Target.createTarget", "Runtime.callFunctionOn"]) {
+      w.host({ id: ++id, folder: "projects/a", hub: HUB, cmd: "raw", args: { method, params: { expression: "1", functionDeclaration: "() => 1" } } });
+      await settle();
+      const r = w.replies().at(-1);
+      assert.equal(r.id, id);
+      assert.equal(r.ok, false);
+      assert.match(r.error, /^not allowed/);
+    }
+    assert.deepEqual(w.calls("sendCommand"), []);
+    w.host({ id: ++id, folder: "projects/a", hub: HUB, cmd: "raw", args: { method: "Page.getNavigationHistory", params: {} } });
+    await settle();
+    assert.deepEqual(w.calls("sendCommand"), [["sendCommand", 7, "Page.getNavigationHistory"]]);
+    assert.deepEqual(w.replies().at(-1), { id, ok: true, result: {} });
+  });
+});
