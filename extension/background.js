@@ -3,11 +3,12 @@
 // allowed for that folder, checked when each command runs and again when it has run, one command at a time. The wire
 // contract with the native host is in .ade/context/browser-extension.md.
 import { checkCdp } from "./cdp-policy.js";
+import { READ_COMMANDS } from "./read.js";
 import { createSites, originOf } from "./sites.js";
 
 export const HOST = "dev.ade.browser";
 export const IDLE_SECONDS = 300;
-const NO_COMMANDS = Object.freeze({});   // BX5 and BX6 add the commands the agent may name
+const COMMANDS = READ_COMMANDS;   // the commands the agent may name: BX5 the reads (snapshot, screenshot); BX6 adds the acts
 
 // "brave" for Brave, "chrome" for Chrome and Chromium
 export function browserOf(nav) {
@@ -75,8 +76,8 @@ function cleanEntries(list) {
 }
 
 export function createBackground(chrome, port, opts = {}) {
-  const commands = opts.commands || NO_COMMANDS;
-  let shared = null;          // { tabId, folder, hub, hubName, code, ready, origin, reads, turn } or null
+  const commands = opts.commands || COMMANDS;
+  let shared = null;          // { tabId, folder, hub, hubName, code, ready, origin, reads, turn, refs, lastRef } or null
   let ended = null;           // why the last share ended (null: never shared)
   let waiting = [];           // [{ folder, hub, hubName, code }] from the host
   const pending = new Map();  // command id -> the share it runs in
@@ -113,7 +114,7 @@ export function createBackground(chrome, port, opts = {}) {
       return { ok: false, error: "that code is not the one the agent's session gave" };
     }
     const mine = { tabId, folder, hub, hubName: entry.hubName, code, ready: false, origin: null, reads: 0,
-      turn: Promise.resolve() };
+      turn: Promise.resolve(), refs: new Map(), lastRef: 0 };
     shared = mine;
     let origin = null;
     try {
@@ -194,12 +195,12 @@ export function createBackground(chrome, port, opts = {}) {
     return chrome.debugger.sendCommand({ tabId: owner.tabId }, method, sent);
   }
 
-  // the shared tab's current history entry, { id, origin }, never from tabs.get (no tabs permission); the newest read
-  // sets the share's origin
+  // the shared tab's current history entry, { id, origin, url }, never from tabs.get (no tabs permission); the newest
+  // read sets the share's origin
   async function pageEntry(owner) {
     const n = ++owner.reads;
     const e = currentEntry(await cdp("Page.getNavigationHistory", {}, owner));
-    const page = { id: e ? e.id : null, origin: originOf(e ? e.url : null) };
+    const page = { id: e ? e.id : null, origin: originOf(e ? e.url : null), url: e ? e.url : null };
     if (n === owner.reads) owner.origin = page.origin;
     return page;
   }
@@ -231,7 +232,7 @@ export function createBackground(chrome, port, opts = {}) {
     await listed(owner, page.origin);
     const frame = await look(owner, frameOrigin);
     await listed(owner, frame);
-    return { id: page.id, origin: page.origin, frame };
+    return { id: page.id, origin: page.origin, frame, url: page.url };
   }
 
   // story BX2: once a call has run, the page must still be the one the guard saw, or the answer may be another page's
@@ -243,7 +244,9 @@ export function createBackground(chrome, port, opts = {}) {
 
   // a command's own CDP calls run one after another. After a read or an act, the page must still be the one seen before
   // the next call and at the end; after a navigation, the next call is checked against the page it landed on. Once the
-  // command has finished, it can make no more calls.
+  // command has finished, it can make no more calls. Story BX5: `url` is the address the guard last checked (from the
+  // history, never the frame tree); `refs()` starts the share's fresh set of refs (e<n>, counting on from the last
+  // snapshot's, so an old ref is never reused), each kept with its DOM node for the acts (BX6).
   async function runCommand(owner, seen, fn, args) {
     let calls = Promise.resolve();
     let moved = false;    // a navigation was sent: what the guard saw is stale
@@ -261,6 +264,18 @@ export function createBackground(chrome, port, opts = {}) {
         });
         calls = before.then(() => call).then(() => {}, () => {});   // a call refused at once still waits its turn
         return call;
+      },
+      get url() { return seen.url; },
+      refs: () => {
+        if (closed) throw new Error("the command has finished");
+        const map = new Map();
+        owner.refs = map;
+        return (backendNodeId) => {
+          if (closed) throw new Error("the command has finished");
+          const ref = "e" + (++owner.lastRef);
+          map.set(ref, backendNodeId);
+          return ref;
+        };
       },
     });
     let result, failed = false, error;
