@@ -185,6 +185,18 @@ test("lists_are_per_hub_and_folder", async (t) => {
     assert.ok(shared.textContent.includes("Hub: hub-one"));
     assert.ok(!shared.textContent.includes("hub-two"));
   });
+  await t.test("a hub with no name shows its id", async () => {
+    const waiting = { type: "waiting", entries: [
+      { folder: "projects/a", hub: HUB, code: "K7Q2" },
+      { folder: "projects/a", hub: OTHER_HUB, hubName: "", code: "Z9Z9" },
+    ] };
+    const { w, bg } = setup({ sites: { [KEY]: ["https://example.test"] }, waiting });
+    const b = findAll(await openPopup(w), "button");
+    assert.ok(b[0].textContent.includes("Hub: " + HUB), b[0].textContent);
+    assert.ok(b[1].textContent.includes("Hub: " + OTHER_HUB), b[1].textContent);
+    assert.equal((await bg.share(7, HUB, "projects/a", "K7Q2")).ok, true);
+    assert.ok((await openPopup(w)).textContent.includes("Hub: " + HUB));
+  });
 });
 
 test("origin_exact", async (t) => {

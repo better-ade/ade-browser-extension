@@ -5,7 +5,7 @@ import { IDLE_SECONDS, createBackground } from "../background.js";
 import { CHROME_NAV, HUB, WAITING, settle, world } from "./fakes.mjs";
 
 // a command table for the tests only: BX1 ships no commands (BX5 and BX6 add them). Its one CDP call stays in flight
-// until the test answers it; the guard's history read before it (story BX2) the fake answers at once.
+// until the test answers it; the guard's reads before and after it (story BX2) the fake answers at once.
 const TEST_COMMANDS = Object.freeze({ probe: (ctx) => ctx.cdp("Page.enable", {}) });
 
 function setup(opts = {}) {
@@ -46,12 +46,14 @@ test("share_attaches_one_tab", async () => {
   const id = await command(w);
   w.inflight[0].resolve({ currentIndex: 0, entries: [] });
   await settle();
-  assert.deepEqual(w.calls("sendCommand"), [["sendCommand", 7, "Page.getNavigationHistory"], ["sendCommand", 7, "Page.enable"]]);
+  assert.deepEqual(w.commandCalls(), [["sendCommand", 7, "Page.enable"]]);
+  assert.deepEqual(w.calls("sendCommand").filter((c) => c[1] !== 7), [], "the guard's reads too");
   assert.deepEqual(replyFor(w, id), [{ id, ok: true, result: { currentIndex: 0, entries: [] } }]);
   // a command for a folder that is not the shared one never reaches Chrome
+  const calls = w.calls("sendCommand").length;
   const other = await command(w, "ops/b");
   assert.equal(replyFor(w, other)[0].ok, false);
-  assert.equal(w.calls("sendCommand").length, 2);
+  assert.equal(w.calls("sendCommand").length, calls);
   // an unknown command is refused by name
   w.host({ id: 999, folder: "projects/a", hub: HUB, cmd: "evaluate", args: {} });
   await settle();
@@ -91,6 +93,7 @@ test("stop_detaches_at_once", async () => {
   assert.equal(w.inflight.length, 1, "the command is in flight");
   assert.deepEqual(replyFor(w, id), []);
   // Stop comes from the popup
+  const calls = w.calls("sendCommand").length;
   const answer = await w.fromPopup({ type: "stop" });
   assert.equal(answer.ok, true);
   const order = w.log.map((e) => (e[0] === "post" ? "post:" + (e[1].type || "reply") : e[0]));
@@ -110,7 +113,8 @@ test("stop_detaches_at_once", async () => {
     const later = await command(w);
     assert.deepEqual(replyFor(w, later), [{ id: later, ok: false, error: "stopped by the person" }]);
   }
-  assert.equal(w.calls("sendCommand").length, 2, "the first command's history read and call, nothing after Stop");
+  assert.equal(w.calls("sendCommand").length, calls, "nothing reaches Chrome after Stop");
+  assert.deepEqual(w.commandCalls(), [["sendCommand", 7, "Page.enable"]]);
   // until a new share
   await bg.share(7, HUB, "projects/a", "K7Q2");
   const fresh = await command(w);
@@ -147,7 +151,7 @@ test("stop_detaches_at_once", async () => {
   await bg3.share(7, HUB, "projects/a", "K7Q2");
   w2.inflight[0].resolve({});
   await settle();
-  assert.deepEqual(w2.calls("sendCommand").map((c) => c[2]), ["Page.getNavigationHistory", "Page.enable"], "the old command made no second call");
+  assert.deepEqual(w2.commandCalls().map((c) => c[2]), ["Page.enable"], "the old command made no second call");
 });
 
 test("closed_or_cancelled_stops", async (t) => {
@@ -163,6 +167,7 @@ test("closed_or_cancelled_stops", async (t) => {
       const { w, bg } = setup();
       await bg.share(7, HUB, "projects/a", "K7Q2");
       const id = await command(w);
+      const calls = w.calls("sendCommand").length;
       fire(w);
       await settle();
       assert.equal(bg.state().shared, null, "the share ended");
@@ -171,7 +176,8 @@ test("closed_or_cancelled_stops", async (t) => {
       assert.deepEqual(replyFor(w, id), [{ id, ok: false, error: `the share ended (${reason})` }]);
       const later = await command(w);
       assert.deepEqual(replyFor(w, later), [{ id: later, ok: false, error: `the share ended (${reason})` }]);
-      assert.equal(w.calls("sendCommand").length, 2, "the first command's history read and call only");
+      assert.equal(w.calls("sendCommand").length, calls, "nothing reaches Chrome after the end");
+      assert.deepEqual(w.commandCalls(), [["sendCommand", 7, "Page.enable"]]);
     });
   }
   await t.test("events for anything else change nothing", async () => {
@@ -204,6 +210,7 @@ test("idle_or_lock_stops", async (t) => {
       const { w, bg } = setup();
       await bg.share(7, HUB, "projects/a", "K7Q2");
       const id = await command(w);
+      const calls = w.calls("sendCommand").length;
       w.ev.idle.fire(state);
       await settle();
       const order = w.log.map((e) => (e[0] === "post" ? "post:" + (e[1].type || "reply") : e[0]));
@@ -214,7 +221,8 @@ test("idle_or_lock_stops", async (t) => {
       assert.deepEqual(replyFor(w, id), [{ id, ok: false, error: "the share ended (idle)" }]);
       const later = await command(w);
       assert.deepEqual(replyFor(w, later), [{ id: later, ok: false, error: "the share ended (idle)" }]);
-      assert.equal(w.calls("sendCommand").length, 2, "the first command's history read and call only");
+      assert.equal(w.calls("sendCommand").length, calls, "nothing reaches Chrome after the end");
+      assert.deepEqual(w.commandCalls(), [["sendCommand", 7, "Page.enable"]]);
     });
   }
   await t.test("active does nothing", async () => {

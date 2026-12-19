@@ -12,31 +12,52 @@ import { CHROME_NAV, EXT_ID, HUB, WAITING, fakeDocument, findAll, settle, world 
 
 const KEY = HUB + "|projects/a";
 const NOT_ALLOWED = (o) => `site not allowed: ${JSON.stringify(o)}; add it from the ADE Browser button`;
+const CHANGED = "the page changed while the command ran; try again";
+const NO_ENTRY = "not allowed: Page.navigateToHistoryEntry to an entry not in the tab's history";
+const H = "Page.getNavigationHistory";
+const F = "Page.getFrameTree";
+const AX = "Accessibility.getFullAXTree";
 // a read, an act and a navigate, for the tests only (BX5 and BX6 ship the real ones)
 const COMMANDS = Object.freeze({
-  read: (ctx) => ctx.cdp("Accessibility.getFullAXTree", {}),
+  read: (ctx) => ctx.cdp(AX, {}),
   act: (ctx) => ctx.cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 }),
   navigate: (ctx, a) => ctx.cdp("Page.navigate", { url: a.url }),
   raw: (ctx, a) => ctx.cdp(a.method, a.params),
+  goThenRead: async (ctx, a) => { await ctx.cdp("Page.navigate", { url: a.url }); return ctx.cdp(AX, {}); },
+  readThenGo: async (ctx, a) => { const r = await ctx.cdp(AX, {}); await ctx.cdp("Page.navigate", { url: a.url }); return r; },
 });
 const BAD_URLS = ["javascript:alert(document.cookie)", "data:text/html,<script>alert(1)</script>", "file:///etc/passwd",
   "chrome://settings/", "about:blank", "view-source:https://example.test/", "chrome-extension://abcdefghijklmnopabcdefghijklmnop/popup.html",
   "JavaScript:alert(1)", " javascript:alert(1)", "java\tscript:alert(1)", "blob:https://example.test/1"];
 
-function setup({ sites = { [KEY]: ["https://example.test"] }, ...rest } = {}) {
+// answer(method, params, w) is Chrome's answer to a command's own call; it may move the page (w.page), as Chrome does
+function setup({ sites = { [KEY]: ["https://example.test"] }, commands = COMMANDS, answer = (method) => ({ done: method }), ...rest } = {}) {
   const sent = [];
-  const w = world({ sites, send: (method, params) => { sent.push([method, params]); return { done: method }; }, ...rest });
-  const bg = createBackground(w.chrome, w.port, { navigator: CHROME_NAV, commands: COMMANDS });
+  const w = world({ sites, send: (method, params) => { sent.push([method, params]); return answer(method, params, w); }, ...rest });
+  const bg = createBackground(w.chrome, w.port, { navigator: CHROME_NAV, commands });
   w.host(WAITING);
   w.chrome.runtime.sendMessage = (msg) => w.fromPopup(msg);
   return { w, bg, sent };
 }
+// a share whose commands' own calls stay in flight (w.inflight) until the test answers them
+async function heldShare(commands = COMMANDS) {
+  const w = world({ sites: { [KEY]: ["https://example.test"] } });
+  const bg = createBackground(w.chrome, w.port, { navigator: CHROME_NAV, commands });
+  w.host(WAITING);
+  assert.equal((await bg.share(7, HUB, "projects/a", "K7Q2")).ok, true);
+  return { w, bg };
+}
 let nextId = 500;
-async function run(w, cmd, args = {}) {
+function send(w, cmd, args = {}) {
   const id = ++nextId;
   w.host({ id, folder: "projects/a", hub: HUB, cmd, args });
+  return id;
+}
+const answers = (w, id) => w.replies().filter((r) => r.id === id);
+async function run(w, cmd, args = {}) {
+  const id = send(w, cmd, args);
   await settle();
-  const replies = w.replies().filter((r) => r.id === id);
+  const replies = answers(w, id);
   assert.equal(replies.length, 1, "one answer for " + cmd);
   return replies[0];
 }
@@ -48,7 +69,7 @@ async function openPopup(w) {
 }
 const labels = (root) => findAll(root, "button").map((b) => b.textContent);
 
-test("command_refused_off_list", async () => {
+test("command_refused_off_list", async (t) => {
   const { w, bg } = setup();
   assert.equal((await bg.share(7, HUB, "projects/a", "K7Q2")).ok, true);
   assert.deepEqual(await run(w, "read"), { id: nextId, ok: true, result: { done: "Accessibility.getFullAXTree" } });
@@ -73,6 +94,104 @@ test("command_refused_off_list", async () => {
   assert.equal((await run(w, "read")).ok, true);
   assert.deepEqual(w.commandCalls().map((c) => c[2]), ["Accessibility.getFullAXTree", "Accessibility.getFullAXTree"]);
   assert.equal(bg.state().shared.folder, "projects/a", "a refusal does not end the share");
+  await t.test("a pending back or forward: the main frame on screen is checked too", async () => {
+    const { w, bg } = setup();
+    await bg.share(7, HUB, "projects/a", "K7Q2");
+    // Chrome's history gives the pending entry, on the list, while the main frame still shows a page off it
+    w.frame = "https://bank.test/account";
+    const before = w.calls("sendCommand").length;
+    assert.deepEqual(await run(w, "read"), { id: nextId, ok: false, error: NOT_ALLOWED("https://bank.test") });
+    assert.deepEqual(w.calls("sendCommand").slice(before).map((c) => c[2]), [H, F]);
+    for (const frame of ["about:blank", "chrome-error://chromewebdata/"]) {
+      w.frame = frame;
+      assert.equal((await run(w, "act")).error, NOT_ALLOWED("this page"), frame);
+    }
+    assert.deepEqual(w.commandCalls(), []);
+    // the main frame commits the listed page: commands run
+    w.frame = undefined;
+    assert.equal((await run(w, "read")).ok, true);
+    assert.deepEqual(w.commandCalls().map((c) => c[2]), [AX]);
+  });
+  await t.test("one command at a time: the next is checked only once the one before has answered", async () => {
+    const { w } = await heldShare();
+    const mark = w.calls("sendCommand").length;
+    const since = () => w.calls("sendCommand").slice(mark).map((c) => c[2]);
+    const [a, b, c] = [send(w, "read"), send(w, "read"), send(w, "act")];
+    await settle();
+    assert.deepEqual(since(), [H, F, AX], "the second and third wait, with no Chrome call");
+    // an id still waiting counts as running
+    w.host({ id: b, folder: "projects/a", hub: HUB, cmd: "read", args: {} });
+    await settle();
+    assert.deepEqual(answers(w, b), [{ id: b, ok: false, error: "a command with this id is still running" }]);
+    w.inflight.shift().resolve({ nodes: ["first"] });
+    await settle();
+    assert.deepEqual(answers(w, a), [{ id: a, ok: true, result: { nodes: ["first"] } }]);
+    assert.deepEqual(since(), [H, F, AX, H, F, H, F, AX], "checked after it ran; then the second is checked and runs");
+    assert.deepEqual(answers(w, c), []);
+    // Stop while one runs and one waits: both are answered, and nothing more reaches Chrome
+    const calls = w.calls("sendCommand").length;
+    await w.fromPopup({ type: "stop" });
+    w.inflight.shift().resolve({ nodes: ["second"] });
+    await settle();
+    assert.deepEqual(answers(w, b).at(-1), { id: b, ok: false, error: "stopped by the person" });
+    assert.deepEqual(answers(w, c), [{ id: c, ok: false, error: "stopped by the person" }]);
+    assert.equal(w.calls("sendCommand").length, calls);
+    assert.ok(!JSON.stringify(w.port.posted).includes("second"));
+    // in one command too: a call refused at once (params that are not plain data) lets no later call overlap an earlier one
+    const { w: w3 } = await heldShare(Object.freeze({
+      mixed: (ctx) => Promise.all([ctx.cdp(AX, {}), ctx.cdp(AX, { n: 1n }).catch((e) => e.message), ctx.cdp(AX, { last: true })]),
+    }));
+    const mark3 = w3.calls("sendCommand").length;
+    const id3 = send(w3, "mixed");
+    await settle();
+    assert.deepEqual(w3.inflight.map((c) => c.method), [AX], "the third call waits for the first");
+    w3.inflight.shift().resolve({ nodes: [1] });
+    await settle();
+    assert.deepEqual(w3.inflight.map((c) => c.params), [{ last: true }]);
+    w3.inflight.shift().resolve({ nodes: [3] });
+    await settle();
+    assert.deepEqual(w3.calls("sendCommand").slice(mark3).map((c) => c[2]), [H, F, AX, H, F, AX, H, F]);
+    assert.deepEqual(answers(w3, id3), [{ id: id3, ok: true, result: [{ nodes: [1] }, "not allowed: params that are not plain data", { nodes: [3] }] }]);
+    // a command that keeps its door and calls it once it has answered: refused, so it never overlaps the next one
+    let kept = null;
+    const { w: w2, bg: bg2 } = setup({ commands: Object.freeze({ keep: (ctx) => { kept = ctx; return "kept"; } }) });
+    await bg2.share(7, HUB, "projects/a", "K7Q2");
+    assert.deepEqual(await run(w2, "keep"), { id: nextId, ok: true, result: "kept" });
+    const before = w2.calls("sendCommand").length;
+    await assert.rejects(kept.cdp(AX, {}), { message: "the command has finished" });
+    assert.equal(w2.calls("sendCommand").length, before);
+  });
+  await t.test("a read whose answer comes back after the page moved is refused", async () => {
+    const { w, bg } = await heldShare();
+    const moves = [
+      ["to another site", () => { w.page = "https://bank.test/"; }],
+      ["to another page of the same site (a new history entry)", () => { w.page = "https://example.test/other"; }],
+      ["the same entry, now on another site, the frame not yet", () => { const id = w.entryId; w.page = "https://bank.test/"; w.entryId = id; w.frame = "https://example.test/page"; }],
+      ["the main frame, behind a pending entry", () => { w.frame = "https://bank.test/"; }],
+    ];
+    for (const [name, move] of moves) {
+      w.page = "https://example.test/page";
+      w.frame = undefined;
+      const id = send(w, "read");
+      await settle();
+      const call = w.inflight.shift();
+      assert.equal(call.method, AX, name);
+      move();
+      call.resolve({ nodes: [{ name: "balance 1,000,000" }] });
+      await settle();
+      assert.deepEqual(answers(w, id), [{ id, ok: false, error: CHANGED }], name);
+    }
+    assert.ok(!JSON.stringify(w.port.posted).includes("1,000,000"), "no answer carries what the read saw");
+    // the page stayed: the answer goes out
+    w.page = "https://example.test/page";
+    w.frame = undefined;
+    const id = send(w, "read");
+    await settle();
+    w.inflight.shift().resolve({ nodes: [{ name: "welcome" }] });
+    await settle();
+    assert.deepEqual(answers(w, id), [{ id, ok: true, result: { nodes: [{ name: "welcome" }] } }]);
+    assert.equal(bg.state().shared.folder, "projects/a", "a refusal does not end the share");
+  });
 });
 
 test("navigate_target_checked", async (t) => {
@@ -132,9 +251,96 @@ test("navigate_target_checked", async (t) => {
     }
     assert.deepEqual(w.commandCalls(), []);
   });
+  await t.test("Page.navigateToHistoryEntry goes only to an entry on the list, and Chrome gets only its id", async () => {
+    const { w, bg, sent } = setup();
+    w.earlier = "https://example.test/before";   // entry 1; entry 3 is https://forward.test/
+    await bg.share(7, HUB, "projects/a", "K7Q2");
+    const back = (params) => run(w, "raw", { method: "Page.navigateToHistoryEntry", params });
+    assert.equal((await back({ entryId: 3 })).error, NOT_ALLOWED("https://forward.test"));
+    for (const params of [{ entryId: 99 }, { entryId: "1" }, { entryId: 1.5 }, { entryId: null }, {}, undefined]) {
+      assert.equal((await back(params)).error, NO_ENTRY, JSON.stringify(params));
+    }
+    for (const later of ["", "javascript:alert(1)", "chrome://settings/"]) {   // "": Chrome hides an entry the client may not open
+      w.later = later;
+      assert.equal((await back({ entryId: 3 })).error, NOT_ALLOWED("this page"), later);
+    }
+    assert.deepEqual(sent.filter(([m]) => m === "Page.navigateToHistoryEntry"), [], "none reached Chrome");
+    assert.equal((await back({ entryId: 1, url: "javascript:alert(1)" })).ok, true);
+    assert.deepEqual(sent.filter(([m]) => m === "Page.navigateToHistoryEntry"), [["Page.navigateToHistoryEntry", { entryId: 1 }]]);
+  });
+  await t.test("the share ends while the target is checked: nothing is sent", async () => {
+    for (const [method, params] of [["Page.navigate", { url: "https://example.test/next" }], ["Page.navigateToHistoryEntry", { entryId: 1 }]]) {
+      const hold = { w: null };
+      const { w, bg } = setup({ commands: Object.freeze({ go: (ctx) => { hold.w.holdStorage = true; return ctx.cdp(method, params); } }) });
+      hold.w = w;
+      w.earlier = "https://example.test/before";
+      await bg.share(7, HUB, "projects/a", "K7Q2");
+      const id = send(w, "go");
+      await settle();
+      assert.equal(w.heldStorage.length, 1, method + ": the target's list read is in flight");
+      await w.fromPopup({ type: "stop" });
+      assert.deepEqual(answers(w, id), [{ id, ok: false, error: "stopped by the person" }]);
+      w.heldStorage.shift()();
+      await settle();
+      assert.deepEqual(w.commandCalls(), [], method + " never reached Chrome");
+      assert.equal(answers(w, id).length, 1);
+    }
+  });
+  await t.test("a navigation's own answer is not refused for moving the page; a call after it is checked on the new page", async () => {
+    const REDIRECTS = { "https://example.test/out": "https://bank.test/account" };
+    const { w, bg } = setup({ answer: (method, params, w) => {
+      if (method === "Page.navigate") { w.page = REDIRECTS[params.url] || params.url; return { frameId: "MAIN" }; }
+      if (method === "Page.navigateToHistoryEntry") { w.page = w.earlier; return {}; }
+      if (method === AX) {
+        if (w.moveOnRead) { w.page = w.moveOnRead; w.moveOnRead = null; }
+        return { nodes: [{ name: "content of " + w.page }] };
+      }
+      return {};
+    } });
+    w.earlier = "https://example.test/before";
+    await bg.share(7, HUB, "projects/a", "K7Q2");
+    assert.deepEqual(await run(w, "navigate", { url: "https://example.test/next" }), { id: nextId, ok: true, result: { frameId: "MAIN" } });
+    assert.deepEqual(await run(w, "raw", { method: "Page.navigateToHistoryEntry", params: { entryId: 1 } }), { id: nextId, ok: true, result: {} });
+    // in one command, a read after a navigate is checked against the page the navigate landed on
+    assert.deepEqual(await run(w, "goThenRead", { url: "https://example.test/next" }),
+      { id: nextId, ok: true, result: { nodes: [{ name: "content of https://example.test/next" }] } });
+    assert.deepEqual(await run(w, "goThenRead", { url: "https://example.test/out" }), { id: nextId, ok: false, error: NOT_ALLOWED("https://bank.test") });
+    // a navigate that lands off the list: its own answer goes out, and the share pauses
+    w.page = "https://example.test/page";
+    assert.deepEqual(await run(w, "navigate", { url: "https://example.test/out" }), { id: nextId, ok: true, result: { frameId: "MAIN" } });
+    assert.equal((await run(w, "read")).error, NOT_ALLOWED("https://bank.test"));
+    // a read before a navigate is checked before the navigate is sent
+    w.page = "https://example.test/page";
+    w.moveOnRead = "https://bank.test/account";
+    const navigates = () => w.commandCalls().filter((c) => c[2] === "Page.navigate").length;
+    const sentBefore = navigates();
+    assert.deepEqual(await run(w, "readThenGo", { url: "https://example.test/next" }), { id: nextId, ok: false, error: CHANGED });
+    assert.equal(navigates(), sentBefore, "the navigate was not sent");
+    assert.ok(!JSON.stringify(w.port.posted).includes("content of https://bank.test"));
+  });
+  await t.test("the door copies the params once: changing them after the call changes nothing sent", async () => {
+    const commands = Object.freeze({
+      swap: (ctx) => { const p = { url: "https://example.test/next" }; const r = ctx.cdp("Page.navigate", p); p.url = "javascript:alert(document.cookie)"; return r; },
+      later: async (ctx) => {
+        const p = { url: "https://example.test/two" };
+        const r = ctx.cdp("Page.navigate", p);
+        for (let i = 0; i < 5; i++) await Promise.resolve();   // while the target is checked
+        p.url = "javascript:alert(2)";
+        return r;
+      },
+      getter: (ctx) => { let n = 0; return ctx.cdp("Page.navigate", { get url() { return n++ === 0 ? "https://example.test/one" : "javascript:alert(1)"; } }); },
+      back: (ctx) => { const p = { entryId: 1 }; const r = ctx.cdp("Page.navigateToHistoryEntry", p); p.entryId = 3; return r; },
+    });
+    const { w, bg, sent } = setup({ commands });
+    w.earlier = "https://example.test/before";
+    await bg.share(7, HUB, "projects/a", "K7Q2");
+    for (const cmd of ["swap", "later", "getter", "back"]) assert.equal((await run(w, cmd)).ok, true, cmd);
+    assert.deepEqual(sent, [["Page.navigate", { url: "https://example.test/next" }], ["Page.navigate", { url: "https://example.test/two" }],
+      ["Page.navigate", { url: "https://example.test/one" }], ["Page.navigateToHistoryEntry", { entryId: 1 }]]);
+  });
 });
 
-test("redirect_pauses", async () => {
+test("redirect_pauses", async (t) => {
   const { w, bg } = setup();
   await bg.share(7, HUB, "projects/a", "K7Q2");
   let root = await openPopup(w);
@@ -182,6 +388,56 @@ test("redirect_pauses", async () => {
   await settle();
   assert.equal(bg.state().shared, null);
   assert.deepEqual(w.sent("stopped"), [{ type: "stopped", folder: "projects/a", hub: HUB, reason: "person" }]);
+  await t.test("a page that is not http or https pauses the share too", async () => {
+    const { w, bg } = setup();
+    await bg.share(7, HUB, "projects/a", "K7Q2");
+    for (const page of ["about:blank", "chrome-error://chromewebdata/"]) {
+      w.navigate(page);
+      await settle();
+      const root = await openPopup(w);
+      assert.match(root.textContent, /Paused: this page is not on the list for projects\/a/, page);
+      assert.deepEqual(labels(root), ["Remove https://example.test", "Stop"], "nothing to allow");
+      assert.equal((await run(w, "read")).error, NOT_ALLOWED("this page"));
+    }
+  });
+  await t.test("a tab that moves while Chrome connects: the popup shows where it is once shared", async () => {
+    const { w, bg } = setup();
+    let release;
+    w.chrome.debugger.attach = (target, v) => { w.log.push(["attach", target.tabId, v]); return new Promise((r) => { release = r; }); };
+    const sharing = bg.share(7, HUB, "projects/a", "K7Q2");
+    await settle();
+    w.navigate("https://bank.test/");   // Chrome says so before the share is ready
+    release();
+    assert.equal((await sharing).ok, true);
+    const root = await openPopup(w);
+    assert.match(root.textContent, /Paused: https:\/\/bank\.test is not on the list for projects\/a/);
+    assert.ok(root.textContent.includes("Site: https://bank.test"));
+    assert.equal((await run(w, "read")).error, NOT_ALLOWED("https://bank.test"));
+  });
+  await t.test("a burst of reads after a navigate that redirects off the list gets no off-list content", async () => {
+    for (const late of [false, true]) {
+      let landing = null;   // late: the redirect commits a moment after Page.navigate answers, while the next command is checked
+      const { w, bg } = setup({ answer: (method, params, w) => {
+        if (method === "Page.navigate") {
+          if (late) landing = "https://bank.test/account"; else w.page = "https://bank.test/account";
+          return { frameId: "MAIN" };
+        }
+        if (method === AX) return { nodes: [{ name: "content of " + w.page }] };
+        return {};
+      } });
+      const get = w.chrome.storage.local.get;
+      w.chrome.storage.local.get = async (key) => { const got = await get(key); if (landing) { w.page = landing; landing = null; } return got; };
+      await bg.share(7, HUB, "projects/a", "K7Q2");
+      // an open redirect on a listed site
+      const go = send(w, "navigate", { url: "https://example.test/out?to=https://bank.test/account" });
+      const reads = [1, 2, 3, 4].map(() => send(w, "read"));
+      await settle();
+      assert.deepEqual(answers(w, go), [{ id: go, ok: true, result: { frameId: "MAIN" } }], "late: " + late);
+      for (const id of reads) assert.deepEqual(answers(w, id), [{ id, ok: false, error: NOT_ALLOWED("https://bank.test") }], "late: " + late);
+      assert.ok(!JSON.stringify(w.port.posted).includes("content of"), "no read reached the page");
+      assert.deepEqual(w.commandCalls().map((c) => c[2]), ["Page.navigate"]);
+    }
+  });
 });
 
 test("remove_takes_effect_now", async () => {
@@ -208,6 +464,18 @@ test("remove_takes_effect_now", async () => {
   assert.deepEqual(w.replies().filter((r) => r.id === id), [{ id, ok: false, error: NOT_ALLOWED("https://docs.test") }]);
   assert.equal(w.store.has(KEY), false, "an empty list leaves no key");
   assert.deepEqual(w.commandCalls().map((c) => c[2]), ["Accessibility.getFullAXTree", "Accessibility.getFullAXTree"]);
+  // each Remove button removes its own site: the second of three, then the last
+  const { w: w2, bg: bg2 } = setup({ sites: { [KEY]: ["https://example.test", "https://docs.test", "https://wiki.test"] } });
+  await bg2.share(7, HUB, "projects/a", "K7Q2");
+  const root2 = await openPopup(w2);
+  findAll(root2, "button")[1].click();
+  await settle();
+  assert.deepEqual(w2.store.get(KEY), ["https://example.test", "https://wiki.test"]);
+  assert.deepEqual(labels(root2), ["Remove https://example.test", "Remove https://wiki.test", "Stop"]);
+  findAll(root2, "button")[1].click();
+  await settle();
+  assert.deepEqual(w2.store.get(KEY), ["https://example.test"]);
+  assert.equal((await run(w2, "read")).ok, true, "the tab's own site is still on the list");
 });
 
 test("guard_needs_no_tabs_permission", async () => {

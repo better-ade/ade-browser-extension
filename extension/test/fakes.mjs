@@ -31,17 +31,25 @@ export const EXAMPLE_ALLOWED = Object.freeze({
 
 // world(): chrome, port, and one ordered log of what the extension asked Chrome and the host to do.
 // sendCommand calls stay in flight (w.inflight) until the test answers them, unless `send` answers at once.
-// Page.getNavigationHistory is the one exception (story BX2): the fake answers it at once from w.page, the shared tab's
-// committed address, with the current entry between an earlier and a later one; w.page = null is a tab that has gone
-// (the read fails, as Chrome's does), and w.holdHistory = true keeps it in flight like any other call.
+// The guard's two reads are the exceptions (story BX2), answered at once:
+// - Page.getNavigationHistory from w.page, the shared tab's committed address, as the current entry (id w.entryId)
+//   between an earlier one (id 1, w.earlier) and a later one (id 3, w.later). Each new w.page is a new entry with a new
+//   id, as in Chrome. w.page = null is a tab that has gone (the read fails, as Chrome's does), and w.holdHistory = true
+//   keeps the read in flight like any other call.
+// - Page.getFrameTree from w.frame, the main frame's committed address; while w.frame is undefined it is w.page (no
+//   navigation pending). w.frame = null, or w.page = null, fails the read.
 // tabs.get and tabs.query give w.page as the tab's url (activeTab, granted by the click); w.noTabUrls = true gives no
 // url or title, as Chrome does without the tabs permission once activeTab has lapsed.
+// w.holdStorage = true keeps the next storage.get in flight until the test calls w.heldStorage.shift()().
 export function world({ attachError = null, detachError = null, send = null, sites = EXAMPLE_ALLOWED, page = "https://example.test/page" } = {}) {
   const log = [];
   const ev = { idle: event(), removed: event(), updated: event(), detach: event(), message: event(), portMessage: event(), portDisconnect: event() };
   const inflight = [];
   const store = new Map(Object.entries(JSON.parse(JSON.stringify(sites))));
-  const w = { log, ev, inflight, store, badge: undefined, page, holdHistory: false, noTabUrls: false };
+  const w = { log, ev, inflight, store, badge: undefined, holdHistory: false, noTabUrls: false, entryId: 10, frame: undefined,
+    earlier: "about:blank", later: "https://forward.test/", holdStorage: false, heldStorage: [] };
+  let current = page;
+  Object.defineProperty(w, "page", { enumerable: true, get: () => current, set: (v) => { current = v; w.entryId += 1; } });
   const copy = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
   w.chrome = {
     runtime: { id: EXT_ID, getURL: (p) => `chrome-extension://${EXT_ID}/${p}`, onMessage: ev.message },
@@ -54,10 +62,15 @@ export function world({ attachError = null, detachError = null, send = null, sit
           if (w.holdHistory) return new Promise((resolve, reject) => inflight.push({ method, params, resolve, reject }));
           if (w.page === null) return Promise.reject(new Error("No tab with given id " + target.tabId + "."));
           return Promise.resolve({ currentIndex: 1, entries: [
-            { id: 1, url: "about:blank", title: "", transitionType: "typed" },
-            { id: 2, url: w.page, title: "a page", transitionType: "link" },
-            { id: 3, url: "https://forward.test/", title: "a later page", transitionType: "link" },
+            { id: 1, url: w.earlier, title: "", transitionType: "typed" },
+            { id: w.entryId, url: w.page, title: "a page", transitionType: "link" },
+            { id: 3, url: w.later, title: "a later page", transitionType: "link" },
           ] });
+        }
+        if (method === "Page.getFrameTree") {
+          const url = w.frame === undefined ? w.page : w.frame;
+          if (url === null || w.page === null) return Promise.reject(new Error("No tab with given id " + target.tabId + "."));
+          return Promise.resolve({ frameTree: { frame: { id: "MAIN", loaderId: "L" + w.entryId, url, mimeType: "text/html" }, childFrames: [] } });
         }
         if (send) return Promise.resolve(send(method, params));
         return new Promise((resolve, reject) => inflight.push({ method, params, resolve, reject }));
@@ -81,6 +94,7 @@ export function world({ attachError = null, detachError = null, send = null, sit
           log.push(["storage.get", key]);
           const out = {};
           for (const k of [].concat(key)) if (store.has(k)) out[k] = copy(store.get(k));
+          if (w.holdStorage) { w.holdStorage = false; return new Promise((resolve) => w.heldStorage.push(() => resolve(out))); }
           return out;
         },
         set: async (items) => { log.push(["storage.set", Object.keys(items)]); for (const [k, v] of Object.entries(items)) store.set(k, copy(v)); },
@@ -105,8 +119,8 @@ export function world({ attachError = null, detachError = null, send = null, sit
   w.sent = (type) => w.port.posted.filter((m) => m.type === type);
   w.replies = () => w.port.posted.filter((m) => Object.prototype.hasOwnProperty.call(m, "id"));
   w.calls = (name) => log.filter((e) => e[0] === name);
-  // the CDP calls a command made itself, leaving out the guard's history read (story BX2)
-  w.commandCalls = () => w.calls("sendCommand").filter((c) => c[2] !== "Page.getNavigationHistory");
+  // the CDP calls a command made itself, leaving out the guard's reads of the history and the main frame (story BX2)
+  w.commandCalls = () => w.calls("sendCommand").filter((c) => c[2] !== "Page.getNavigationHistory" && c[2] !== "Page.getFrameTree");
   // the shared tab lands on url, and Chrome says so the way it does without the tabs permission: a status, no url
   w.navigate = (url, tabId = 7) => { w.page = url; ev.updated.fire(tabId, { status: "loading" }, { id: tabId }); ev.updated.fire(tabId, { status: "complete" }, { id: tabId }); };
   return w;

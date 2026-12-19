@@ -16,7 +16,8 @@ export function popupModel(state, tabOrigin = null) {
     const origin = typeof sh.origin === "string" ? sh.origin : null;
     const paused = sh.paused === true;
     shared = {
-      folder: sh.folder, hub: str(sh.hub), hubName: str(sh.hubName), code: str(sh.code), line: "Shared with " + sh.folder,
+      folder: sh.folder, hub: str(sh.hub), hubName: str(sh.hubName) || str(sh.hub), code: str(sh.code),
+      line: "Shared with " + sh.folder,
       origin, paused, pausedLine: paused ? "Paused: " + (origin || "this page") + " is not on the list for " + sh.folder : "",
       allow: paused && origin ? "Allow " + origin + " for " + sh.folder : "",
       sites: origins(sh.sites).map((o) => ({ origin: o, label: "Remove " + o })),
@@ -27,7 +28,8 @@ export function popupModel(state, tabOrigin = null) {
   const items = list.filter((e) => e && typeof e.folder === "string" && typeof e.hub === "string" && typeof e.code === "string")
     .map((e) => {
       const allowed = here !== null && origins(e.sites).includes(here);
-      return { folder: e.folder, hub: e.hub, hubName: str(e.hubName), code: e.code, label: "Share this tab with " + e.folder,
+      return { folder: e.folder, hub: e.hub, hubName: str(e.hubName) || str(e.hub), code: e.code,
+        label: "Share this tab with " + e.folder,
         allowed, allow: here !== null && !allowed ? "Allow " + here + " for " + e.folder : "" };
     });
   return { shared, items, origin: here, error: str(s.error) };
