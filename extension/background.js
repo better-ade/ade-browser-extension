@@ -263,14 +263,18 @@ export function createBackground(chrome, port, opts = {}) {
         return call;
       },
     });
-    let result;
+    let result, failed = false, error;
     try {
       result = await fn(ctx, args);
+    } catch (e) {
+      failed = true;
+      error = e;
     } finally {
       closed = true;
       await calls;
     }
-    if (looked) await samePage(owner, seen);
+    if (looked) await samePage(owner, seen);   // an error after a read is checked like an answer
+    if (failed) throw error;
     return result;
   }
 

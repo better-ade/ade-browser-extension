@@ -192,6 +192,61 @@ test("command_refused_off_list", async (t) => {
     assert.deepEqual(answers(w, id), [{ id, ok: true, result: { nodes: [{ name: "welcome" }] } }]);
     assert.equal(bg.state().shared.folder, "projects/a", "a refusal does not end the share");
   });
+  await t.test("a command that throws after a read: its error is checked like an answer", async () => {
+    const { w } = await heldShare(Object.freeze({
+      // a lookup that finds nothing and names what it read in its error
+      find: async (ctx, a) => {
+        const tree = await ctx.cdp(AX, {});
+        const hit = tree.nodes.find((n) => n.name === a.name);
+        if (!hit) throw new Error("no element named " + JSON.stringify(a.name) + "; the page has " + JSON.stringify(tree.nodes.map((n) => n.name)));
+        return hit;
+      },
+      // one that catches the refusal of its next call and throws its own error with what it read
+      wrap: async (ctx) => {
+        const tree = await ctx.cdp(AX, {});
+        try { return await ctx.cdp(AX, {}); } catch (e) { throw new Error(e.message + " / " + JSON.stringify(tree)); }
+      },
+      nothing: async (ctx) => { await ctx.cdp(AX, {}); throw undefined; },
+    }));
+    for (const cmd of ["find", "wrap"]) {
+      w.page = "https://example.test/page";
+      const id = send(w, cmd, { name: "Submit" });
+      await settle();
+      const call = w.inflight.shift();
+      assert.equal(call.method, AX, cmd);
+      w.page = "https://bank.test/account";   // the main frame committed bank.test before Chrome ran the read
+      call.resolve({ nodes: [{ name: "Balance 1,000,000" }, { name: "Account 12-3456" }] });
+      await settle();
+      assert.deepEqual(answers(w, id), [{ id, ok: false, error: CHANGED }], cmd);
+      assert.deepEqual(w.inflight, [], cmd + ": no call after the read reached Chrome");
+    }
+    assert.ok(!JSON.stringify(w.port.posted).includes("1,000,000"), "no error carries what the read saw");
+    // the page stayed: the command's own error goes out, and a command that throws nothing still fails
+    for (const [cmd, error] of [["find", 'no element named "Submit"; the page has ["Cancel"]'], ["nothing", "undefined"]]) {
+      w.page = "https://example.test/page";
+      const id = send(w, cmd, { name: "Submit" });
+      await settle();
+      w.inflight.shift().resolve({ nodes: [{ name: "Cancel" }] });
+      await settle();
+      assert.deepEqual(answers(w, id), [{ id, ok: false, error }], cmd);
+    }
+  });
+  await t.test("a command that answers before its call has: the call ends before the next command starts", async () => {
+    const { w } = await heldShare(Object.freeze({ early: (ctx) => { ctx.cdp(AX, {}).catch(() => {}); return "started"; }, read: COMMANDS.read }));
+    const mark = w.calls("sendCommand").length;
+    const since = () => w.calls("sendCommand").slice(mark).map((c) => c[2]);
+    const [a, b] = [send(w, "early"), send(w, "read")];
+    await settle();
+    assert.deepEqual(since(), [H, F, AX], "the next command waits for the call");
+    assert.deepEqual(answers(w, a), [], "no answer while its call runs");
+    w.inflight.shift().resolve({ nodes: ["early"] });
+    await settle();
+    assert.deepEqual(answers(w, a), [{ id: a, ok: true, result: "started" }]);
+    assert.deepEqual(since(), [H, F, AX, H, F, H, F, AX], "checked after its call ran; then the next one runs");
+    w.inflight.shift().resolve({ nodes: ["read"] });
+    await settle();
+    assert.deepEqual(answers(w, b), [{ id: b, ok: true, result: { nodes: ["read"] } }]);
+  });
 });
 
 test("navigate_target_checked", async (t) => {
@@ -438,6 +493,25 @@ test("redirect_pauses", async (t) => {
       assert.deepEqual(w.commandCalls().map((c) => c[2]), ["Page.navigate"]);
     }
   });
+  await t.test("two reads of where the tab is: the popup shows the newest, whichever answers last", async () => {
+    const { w, bg } = setup();
+    await bg.share(7, HUB, "projects/a", "K7Q2");
+    w.holdHistory = true;
+    w.ev.updated.fire(7, { status: "loading" }, { id: 7 });    // an older read
+    w.ev.updated.fire(7, { status: "complete" }, { id: 7 });   // the newer one
+    await settle();
+    const [older, newer] = w.inflight.splice(0);
+    assert.deepEqual([older.method, newer.method], [H, H]);
+    const at = (url) => ({ currentIndex: 0, entries: [{ id: 20, url }] });
+    newer.resolve(at("https://bank.test/account"));
+    await settle();
+    older.resolve(at("https://example.test/page"));   // from before the redirect, answered last
+    await settle();
+    w.holdHistory = false;
+    const root = await openPopup(w);
+    assert.match(root.textContent, /Paused: https:\/\/bank\.test is not on the list for projects\/a/);
+    assert.ok(root.textContent.includes("Site: https://bank.test"));
+  });
 });
 
 test("remove_takes_effect_now", async () => {
@@ -531,6 +605,24 @@ test("guard_errors_are_plain", async (t) => {
     assert.equal(w.replies().filter((r) => r.id === id).length, 1);
     assert.deepEqual(w.sent("stopped"), [{ type: "stopped", folder: "projects/a", hub: HUB, reason: "person" }]);
     assert.deepEqual(w.commandCalls(), []);
+  });
+  await t.test("Stop while the guard reads the list for the main frame: the command's first call is not sent", async () => {
+    const { w, bg } = setup();
+    await bg.share(7, HUB, "projects/a", "K7Q2");
+    let reads = 0;   // the guard's second list read (the main frame's origin) stays in flight
+    const get = w.chrome.storage.local.get;
+    w.chrome.storage.local.get = (key) => { if (++reads === 2) w.holdStorage = true; return get(key); };
+    const id = ++nextId;
+    w.host({ id, folder: "projects/a", hub: HUB, cmd: "act", args: {} });
+    await settle();
+    assert.equal(w.heldStorage.length, 1, "the guard's last list read is in flight");
+    assert.deepEqual(w.calls("sendCommand").slice(-2).map((c) => c[2]), [H, F], "after both of the guard's reads");
+    await w.fromPopup({ type: "stop" });
+    assert.deepEqual(answers(w, id), [{ id, ok: false, error: "stopped by the person" }]);
+    w.heldStorage.shift()();
+    await settle();
+    assert.deepEqual(w.commandCalls(), [], "the act never reached Chrome");
+    assert.equal(answers(w, id).length, 1);
   });
   await t.test("the tab is gone when the guard runs: tab closed, and the share has ended", async () => {
     const { w, bg } = setup();
