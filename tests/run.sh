@@ -1,0 +1,27 @@
+#!/bin/bash
+# The verification command (docs/architecture.md): the extension's node tests, then gitleaks over the history.
+# Fails, never skips, when node is missing.
+set -u
+fail() { echo "FAIL: $*" >&2; exit 1; }
+REPO="$(cd "$(dirname "$0")/.." && pwd)"; cd "$REPO" || exit 1
+command -v node >/dev/null 2>&1 || fail "node is needed (install Node.js 20 or newer)"
+major="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null)"
+case "$major" in ''|*[!0-9]*) fail "node gave no version" ;; esac
+[ "$major" -ge 20 ] || fail "node $major is too old (Node.js 20 or newer)"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT; out="$T/ext-tests.tap"
+# node 22 and newer take the arguments as globs, not a folder: the shell names each test file
+node --test --test-reporter=tap extension/test/*.test.mjs >"$out" 2>&1 || { cat "$out" >&2; fail "the extension's node tests failed"; }
+# story BX1: each acceptance criterion is one top-level test by that name, and it passed
+for name in manifest_is_minimal share_attaches_one_tab badge_shows_driving stop_detaches_at_once closed_or_cancelled_stops \
+  cdp_policy_allowlist no_dynamic_code_and_one_cdp_door no_private_key idle_or_lock_stops code_and_hello; do
+  grep -qE "^ok [0-9]+ - $name\$" "$out" || { cat "$out" >&2; fail "no passing extension test named $name"; }
+done
+grep -qE "^# fail 0$" "$out" || { cat "$out" >&2; fail "the extension's node tests report failures"; }
+grep -qE "^# (skipped|todo|cancelled) [1-9]" "$out" && { cat "$out" >&2; fail "an extension test was skipped, todo or cancelled"; }
+grep -qE "# (SKIP|TODO)" "$out" && { cat "$out" >&2; fail "an extension test was skipped or todo"; }
+echo "ok    extension tests ($(grep -cE '^ok [0-9]+ - ' "$out") top-level)"
+if command -v gitleaks >/dev/null 2>&1; then
+  gitleaks git --no-banner --redact --config .gitleaks.toml . >"$T/gl" 2>&1 || { cat "$T/gl" >&2; fail "gitleaks found a secret"; }
+  echo "ok    gitleaks"
+else echo "--    gitleaks not installed: no history scan"; fi
+echo ok

@@ -1,0 +1,12 @@
+# The secret scan (tests/run.sh, CI) uses gitleaks' default rules, plus one allowance: an RSA-2048 public key.
+# extension/manifest.json carries the extension's public key (story BX1), which the generic rule reads as a secret. Only
+# that rule, and only a value that is exactly a public key (SubjectPublicKeyInfo DER in base64, exponent 65537), is
+# allowed; a private key never matches.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "an RSA-2048 public key (SubjectPublicKeyInfo DER, base64, exponent 65537), such as extension/manifest.json's key"
+targetRules = ["generic-api-key"]
+regexTarget = "secret"
+regexes = ['''^MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA[A-Za-z0-9+/]{342}IDAQAB$''']
