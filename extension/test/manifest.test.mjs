@@ -29,8 +29,8 @@ test("manifest_is_minimal", () => {
     "optional_permissions", "optional_host_permissions", "web_accessible_resources", "content_security_policy"]) {
     assert.ok(!Object.prototype.hasOwnProperty.call(m, k), "the manifest has no " + k);
   }
-  // nothing else at the top level: a new key is a reviewed change to this list
-  const known = ["manifest_version", "name", "version", "key", "permissions", "background", "action"];
+  // nothing else at the top level: a new key is a reviewed change to this list (story BX11 adds icons and description)
+  const known = ["manifest_version", "name", "version", "description", "key", "permissions", "background", "action", "icons"];
   assert.deepEqual(Object.keys(m).filter((k) => !known.includes(k)), []);
   assert.deepEqual(m.background, { service_worker: "background.js", type: "module" });
   assert.equal(m.action.default_popup, "popup.html");

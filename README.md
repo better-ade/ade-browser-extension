@@ -12,5 +12,10 @@ The hub side (the native messaging host, the socket and the MCP server agents ca
   its tests, under `node:test` with a fake chrome API, one test per acceptance criterion.
 - The manifest's `key` is a public key, so the extension id stays the same everywhere; the private key is never in this
   repo.
+- `bin/pack` writes `dist/ade-browser-<version>.zip` for the Chrome Web Store, which Brave installs from too. The zip
+  holds only what git tracks under `extension/`, less the tests, the store files and the manifest's `key`. It refuses
+  to pack outside a git checkout, when anything under `extension/` is untracked, ignored or not committed, or when a
+  private key is there. `extension/store/` holds the listing text and pictures, `docs/privacy.md` the privacy policy, and
+  `tools/store-pictures/` the script that draws the icons and pictures again. The owner uploads and submits.
 
 Verification: `bash tests/run.sh` (Node.js 20 or newer; gitleaks, when installed, also scans the history).

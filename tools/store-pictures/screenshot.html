@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ADE Browser store screenshot</title>
+<!-- A store screenshot (story BX11), 1280x800: a plain browser frame around a fixture page, and the real popup.html,
+     drawn by the real popup.js from a made-up state. ?view=share, shared or paused. -->
+<style>
+  [hidden] { display: none !important; }
+  html, body { margin: 0; width: 1280px; height: 800px; overflow: hidden; }
+  body { font: 15px system-ui, sans-serif; background: #e9edf2; color: #1d2733; position: relative; }
+  #caption { position: absolute; left: 56px; top: 30px; font-size: 28px; font-weight: 600; }
+  .window { position: absolute; left: 56px; top: 92px; width: 1168px; height: 676px; background: #fff;
+    border: 1px solid #c4ccd6; border-radius: 10px; overflow: hidden; }
+  .bar { height: 52px; background: #f3f5f8; border-bottom: 1px solid #d5dbe2; display: flex; align-items: center;
+    padding: 0 16px; gap: 14px; }
+  .address { flex: 1; height: 32px; border-radius: 16px; background: #fff; border: 1px solid #d5dbe2; display: flex;
+    align-items: center; padding: 0 16px; color: #3a4655; }
+  .ext { position: relative; width: 30px; height: 30px; display: flex; align-items: center; justify-content: center; }
+  .ext img { width: 20px; height: 20px; }
+  .badge { position: absolute; right: -8px; bottom: -3px; background: #44546a; color: #fff; font-size: 10px;
+    font-weight: 700; padding: 1px 3px; border-radius: 4px; }
+  .debugbar { height: 40px; background: #f7f3e6; border-bottom: 1px solid #e3dcc4; display: flex; align-items: center;
+    padding: 0 18px; gap: 18px; font-size: 14px; }
+  .debugbar span { flex: 1; }
+  .debugbar b { font-weight: 500; border: 1px solid #c9c0a3; border-radius: 4px; padding: 3px 12px; background: #fff; }
+  #page { display: block; width: 100%; height: 640px; border: 0; }
+  .popup { position: absolute; right: 30px; top: 132px; background: #fff; border: 1px solid #b9c2cd; border-radius: 8px;
+    box-shadow: 0 8px 28px rgba(20, 30, 45, 0.22); overflow: hidden; transform-origin: top right; transform: scale(1.6); }
+  .popup.sharing { top: 192px; }
+  #popup { display: block; border: 0; width: 330px; height: 1px; }
+</style>
+</head>
+<body>
+<div id="caption"></div>
+<div class="window">
+  <div class="bar">
+    <div class="address" id="address"></div>
+    <div class="ext"><img src="/extension/icons/icon48.png" alt=""><div class="badge" id="badge" hidden>ADE</div></div>
+  </div>
+  <div class="debugbar" id="debugbar" hidden><span>"ADE Browser" started debugging this browser</span><b>Cancel</b></div>
+  <iframe id="page" title="fixture page"></iframe>
+</div>
+<div class="popup" id="popupbox"><iframe id="popup" title="ADE Browser popup"></iframe></div>
+<script type="module">
+  import { popupModel, render } from "/extension/popup.js";
+
+  const HUB = "a1b2c3d4e5f6";
+  const FOLDER = "projects/docs";
+  const VIEWS = {
+    share: {
+      caption: "When your ADE agent asks for a tab, check the code and share this one.",
+      address: "https://example.test/tasks", page: "site.html", sharing: false, tab: "https://example.test",
+      state: { shared: null, waiting: [{ folder: FOLDER, hub: HUB, hubName: "laptop", code: "K7Q2", sites: ["https://example.test"] }] },
+    },
+    shared: {
+      caption: "The agent works only in the tab you shared. Stop ends the share at once.",
+      address: "https://example.test/tasks", page: "site.html", sharing: true, tab: "https://example.test",
+      state: { shared: { folder: FOLDER, hub: HUB, hubName: "laptop", code: "K7Q2", origin: "https://example.test",
+        paused: false, sites: ["https://example.test"] }, waiting: [] },
+    },
+    paused: {
+      caption: "If the shared tab leaves your allowed sites, the share pauses.",
+      address: "https://other.test/", page: "site.html?site=other", sharing: true, tab: "https://other.test",
+      state: { shared: { folder: FOLDER, hub: HUB, hubName: "laptop", code: "K7Q2", origin: "https://other.test",
+        paused: true, sites: ["https://example.test"] }, waiting: [] },
+    },
+  };
+  const v = VIEWS[new URLSearchParams(location.search).get("view")] || VIEWS.share;
+  document.getElementById("caption").textContent = v.caption;
+  document.getElementById("address").textContent = v.address;
+  document.getElementById("badge").hidden = !v.sharing;
+  document.getElementById("debugbar").hidden = !v.sharing;
+  document.getElementById("popupbox").classList.toggle("sharing", v.sharing);
+  document.getElementById("page").src = v.page;
+  const frame = document.getElementById("popup");
+  frame.addEventListener("load", () => {
+    const doc = frame.contentDocument;
+    render(doc, doc.getElementById("app"), popupModel(v.state, v.tab), { share() {}, stop() {}, allow() {}, remove() {} });
+    frame.style.height = Math.ceil(doc.body.getBoundingClientRect().height) + "px";
+  });
+  frame.src = "/extension/popup.html";
+</script>
+</body>
+</html>

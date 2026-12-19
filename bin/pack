@@ -1,0 +1,10 @@
+#!/bin/bash
+# bin/pack: writes dist/ade-browser-<version>.zip, the package for the Chrome Web Store (story BX11); Brave installs from
+# the same store. The work is in bin/pack.mjs; it needs only Node.js 20 or newer, as tests/run.sh does.
+set -u
+fail() { echo "pack: $*" >&2; exit 1; }
+command -v node >/dev/null 2>&1 || fail "node is needed (install Node.js 20 or newer)"
+major="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null)"
+case "$major" in ''|*[!0-9]*) fail "node gave no version" ;; esac
+[ "$major" -ge 20 ] || fail "node $major is too old (Node.js 20 or newer)"
+exec node "$(cd "$(dirname "$0")" && pwd)/pack.mjs" "$@"

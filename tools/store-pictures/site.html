@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fixture page</title>
+<!-- A fixture page for the store screenshots (story BX11): it stands for a site on example.test or other.test. -->
+<style>
+  body { font: 16px system-ui, sans-serif; margin: 0; color: #1d2733; background: #fff; }
+  header { padding: 22px 40px; border-bottom: 1px solid #e3e7ec; font-size: 22px; font-weight: 600; }
+  main { padding: 24px 40px; max-width: 560px; }
+  li { margin: 12px 0; list-style: none; }
+  li input { margin-right: 10px; }
+  .note { margin-top: 36px; font-size: 13px; color: #6b7787; }
+</style>
+</head>
+<body>
+<header id="title">Tasks</header>
+<main>
+  <ul id="list" style="padding: 0">
+    <li><label><input type="checkbox" checked> Draft the release notes</label></li>
+    <li><label><input type="checkbox"> Review the open pull requests</label></li>
+    <li><label><input type="checkbox"> Update the install guide</label></li>
+  </ul>
+  <p class="note" id="note">A fixture page on example.test, made for these pictures.</p>
+</main>
+<script>
+  if (new URLSearchParams(location.search).get("site") === "other") {
+    document.title = "Another site";
+    document.getElementById("title").textContent = "Another site";
+    document.getElementById("list").replaceChildren();
+    document.getElementById("note").textContent = "A fixture page on other.test, made for these pictures.";
+  }
+</script>
+</body>
+</html>
