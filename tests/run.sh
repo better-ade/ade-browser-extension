@@ -11,11 +11,12 @@ case "$major" in ''|*[!0-9]*) fail "node gave no version" ;; esac
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT; out="$T/ext-tests.tap"
 # node 22 and newer take the arguments as globs, not a folder: the shell names each test file
 node --test --test-reporter=tap extension/test/*.test.mjs >"$out" 2>&1 || { cat "$out" >&2; fail "the extension's node tests failed"; }
-# stories BX1 and BX2: each acceptance criterion is one top-level test by that name, and it passed
+# stories BX1, BX2 and BX11: each acceptance criterion is one top-level test by that name, and it passed
 for name in manifest_is_minimal share_attaches_one_tab badge_shows_driving stop_detaches_at_once closed_or_cancelled_stops \
   cdp_policy_allowlist no_dynamic_code_and_one_cdp_door no_private_key idle_or_lock_stops code_and_hello \
   site_added_only_from_popup share_needs_allowed_origin command_refused_off_list navigate_target_checked redirect_pauses \
-  remove_takes_effect_now lists_are_per_hub_and_folder origin_exact guard_needs_no_tabs_permission guard_errors_are_plain; do
+  remove_takes_effect_now lists_are_per_hub_and_folder origin_exact guard_needs_no_tabs_permission guard_errors_are_plain \
+  pack_builds_zip pack_strips_key pack_refuses_secrets listing_complete privacy_policy_present store_assets_sized; do
   grep -qE "^ok [0-9]+ - $name\$" "$out" || { cat "$out" >&2; fail "no passing extension test named $name"; }
 done
 grep -qE "^# fail 0$" "$out" || { cat "$out" >&2; fail "the extension's node tests report failures"; }

@@ -9,13 +9,13 @@ import { fakeDocument, findAll, texts } from "./fakes.mjs";
 
 const EXT = fileURLToPath(new URL("..", import.meta.url));
 
-// the files Chrome loads: everything under extension/ except the tests
+// the files Chrome loads: everything under extension/ except the tests and (story BX11) the store's listing and pictures
 function shipped() {
   const out = [];
   (function walk(rel) {
     for (const e of readdirSync(path.join(EXT, rel), { withFileTypes: true })) {
       const r = rel ? rel + "/" + e.name : e.name;
-      if (e.isDirectory()) { if (r !== "test") walk(r); } else out.push(r);
+      if (e.isDirectory()) { if (r !== "test" && r !== "store") walk(r); } else out.push(r);
     }
   })("");
   return out.sort();
@@ -38,7 +38,8 @@ function bodyOf(src, name) {
 test("no_dynamic_code_and_one_cdp_door", async (t) => {
   const files = shipped();
   await t.test("the shipped files are the expected ones", () => {
-    assert.deepEqual(files, ["background.js", "cdp-policy.js", "manifest.json", "package.json", "popup.html", "popup.js", "sites.js"]);
+    assert.deepEqual(files, ["background.js", "cdp-policy.js", "icons/icon128.png", "icons/icon16.png", "icons/icon48.png",
+      "manifest.json", "package.json", "popup.html", "popup.js", "sites.js"]);
   });
   await t.test("no dynamic code and no remote script", () => {
     const banned = [
@@ -50,7 +51,8 @@ test("no_dynamic_code_and_one_cdp_door", async (t) => {
       [/set(Timeout|Interval)\s*\(\s*["'`]/, "a timer given a string"], [/\bwasm\b|WebAssembly/i, "WebAssembly"],
       [/from\s+["'][^"']*test\//, "an import from test/"],
     ];
-    for (const f of files) {
+    // every file but the icons, which are pictures (story BX11), is read as text
+    for (const f of files.filter((x) => !/^icons\/icon[0-9]+\.png$/.test(x))) {
       const src = readFileSync(path.join(EXT, f), "utf8");
       for (const [re, what] of banned) assert.ok(!re.test(src), `${what} in extension/${f}`);
     }
