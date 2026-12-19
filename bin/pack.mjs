@@ -1,12 +1,15 @@
 // bin/pack's work (story BX11): the zip the owner uploads to the Chrome Web Store, dist/ade-browser-<version>.zip.
-// - It holds only the files the extension runs: everything under extension/ but test/, store/, package.json (there for
-//   node's tests) and any dotfile or dot-folder.
+// - It packs only a clean git checkout: anything under extension/ that git does not track, ignores, or sees changed stops
+//   it, so a stray local file (a config, a backup, node_modules, a key) cannot ship.
+// - It holds only the files the extension runs: what git tracks under extension/ but test/, store/, package.json (there
+//   for node's tests) and any dotfile or dot-folder.
 // - Its manifest.json leaves out `key`, because the store keeps its own. The repo's manifest is only read.
-// - Before anything is written, every file under extension/ is checked: a *.pem file, private key text, or anything that
-//   is not a plain file or folder (a link could point anywhere) stops it, and no zip is written.
+// - Before anything is written, every file git tracks under extension/ is checked: a *.pem file, private key text, or
+//   anything that is not a plain file (a link could point anywhere) stops it, and no zip is written.
 // - The order (sorted by path) and the times inside (1980-01-01 00:00) are fixed, so the same files give the same zip.
 // Only node's own modules: it runs wherever tests/run.sh does (macOS, the Ubuntu CI runner).
-import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { deflateRawSync } from "node:zlib";
@@ -25,16 +28,22 @@ function fail(lines) {
   process.exit(1);
 }
 
-// every entry under extension/, relative to it, with what kind it is; links are not followed
-function walk(rel = "") {
-  const out = [];
-  for (const name of readdirSync(path.join(EXT, rel))) {
-    const r = rel ? rel + "/" + name : name;
-    const st = lstatSync(path.join(EXT, r));
-    if (st.isDirectory()) out.push(...walk(r));
-    else out.push({ rel: r, file: st.isFile() });
-  }
-  return out;
+// git, run in the repo; null when git is missing or fails
+function git(...args) {
+  const r = spawnSync("git", args, { cwd: REPO, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  return r.error || r.status !== 0 ? null : r.stdout;
+}
+
+// every file git tracks under extension/, relative to it, with whether it is a plain file; links are not followed
+function tracked() {
+  const out = git("ls-files", "-z", "--", "extension/");
+  if (out === null) fail("git ls-files failed");
+  return out.split("\0").filter(Boolean).map((f) => {
+    const rel = f.slice("extension/".length);
+    let file = false;
+    try { file = lstatSync(path.join(EXT, rel)).isFile(); } catch {}
+    return { rel, file };
+  });
 }
 
 // Chrome's rule for a version: one to four dot-separated integers, 0 to 65535, with no leading zero
@@ -114,6 +123,20 @@ function zip(files) {
   return Buffer.concat([...parts, dir, end]);
 }
 
+// 0. a git checkout of this repo, with nothing under extension/ untracked, ignored or changed
+const top = git("rev-parse", "--show-toplevel");
+let atTop = false;
+try { atTop = top !== null && realpathSync(top.trim()) === realpathSync(REPO); } catch {}
+if (!atTop) fail("pack needs git and a git checkout of this repo, and packs only what git tracks: no zip written");
+const status = git("status", "--porcelain=v1", "--ignored", "--", "extension/");
+if (status === null) fail("git status failed: no zip written");
+const stray = status.split("\n").filter(Boolean);
+if (stray.length) {
+  fail(["not committed or ignored under extension/ (?? untracked, !! ignored, else changed):",
+    ...stray.slice(0, 20).map((l) => "  " + l), ...(stray.length > 20 ? [`  and ${stray.length - 20} more`] : []),
+    "no zip written: commit them, or take them out of extension/ first"]);
+}
+
 // 1. the manifest and its version, which names the zip
 let manifest;
 try { manifest = JSON.parse(readFileSync(path.join(EXT, "manifest.json"), "utf8")); } catch (e) {
@@ -124,8 +147,8 @@ if (!chromeVersion(manifest.version)) {
   fail("extension/manifest.json's version " + JSON.stringify(manifest.version) + " is not a Chrome version (1 to 4 numbers, 0 to 65535)");
 }
 
-// 2. everything under extension/ is checked before anything is written; a file's content is never printed
-const entries = walk();
+// 2. every file git tracks under extension/ is checked before anything is written; a file's content is never printed
+const entries = tracked();
 const refused = [];
 for (const { rel, file } of entries) {
   const where = "extension/" + rel;

@@ -26,20 +26,54 @@ const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
 const SHIPS = ["background.js", "cdp-policy.js", "icons/icon128.png", "icons/icon16.png", "icons/icon48.png",
   "manifest.json", "popup.html", "popup.js", "sites.js"];
 
-// a copy of the repo's bin/pack and extension/ in a fresh folder, removed when the test ends
-function scratch(t) {
+// git here, and bin/pack under test, read no one's own git config: a global ignore list, hook or signing setting
+// changes nothing. The names are only labels for the scratch commits.
+const GIT_ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
+  GIT_AUTHOR_NAME: "pack test", GIT_AUTHOR_EMAIL: "pack-test", GIT_COMMITTER_NAME: "pack test", GIT_COMMITTER_EMAIL: "pack-test" };
+function git(cwd, ...args) {
+  const r = spawnSync("git", args, { cwd, env: GIT_ENV, encoding: "utf8" });
+  assert.equal(r.status, 0, "git " + args.join(" ") + ": " + r.stderr);
+  return r.stdout;
+}
+
+// what is under the repo's extension/ for git: the files it tracks and new files it does not ignore
+function workingFiles() {
+  const out = spawnSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "extension/"],
+    { cwd: REPO, encoding: "utf8" });
+  assert.equal(out.status, 0, "the repo is a git checkout: " + out.stderr);
+  return out.stdout.split("\0").filter((f) => f && existsSync(path.join(REPO, f)));
+}
+
+// a copy of the repo's bin/pack, .gitignore and extension/ in a fresh folder, removed when the test ends; by default a
+// git checkout with everything committed, as bin/pack wants it
+function scratch(t, { git: withGit = true } = {}) {
   const root = mkdtempSync(path.join(tmpdir(), "ade-pack-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(path.join(root, "bin"));
   for (const f of ["pack", "pack.mjs"]) cpSync(path.join(REPO, "bin", f), path.join(root, "bin", f));
   chmodSync(path.join(root, "bin", "pack"), 0o755);
-  cpSync(EXT, path.join(root, "extension"), { recursive: true });
+  cpSync(path.join(REPO, ".gitignore"), path.join(root, ".gitignore"));
+  for (const f of workingFiles()) {
+    mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+    cpSync(path.join(REPO, f), path.join(root, f));
+  }
+  if (withGit) {
+    git(root, "-c", "init.defaultBranch=main", "init", "-q");
+    commit(root);
+  }
   return root;
+}
+
+// commits everything under the copy, ignored files too: a planted file is then tracked and the tree is clean, so
+// bin/pack's own checks are what is tested
+function commit(root) {
+  git(root, "add", "-A", "-f", "--", ".gitignore", "bin", "extension");
+  git(root, "commit", "-q", "--no-verify", "--allow-empty", "-m", "scratch");
 }
 
 // runs the copy's bin/pack from another folder: it finds its repo from where it lives
 function pack(root) {
-  return spawnSync(path.join(root, "bin", "pack"), [], { cwd: tmpdir(), encoding: "utf8" });
+  return spawnSync(path.join(root, "bin", "pack"), [], { cwd: tmpdir(), env: GIT_ENV, encoding: "utf8" });
 }
 
 function zipName(version = MANIFEST.version) { return `ade-browser-${version}.zip`; }
@@ -133,6 +167,7 @@ test("pack_builds_zip", async (t) => {
     writeFileSync(path.join(x, ".cache", "a.js"), "x");
     writeFileSync(path.join(x, "icons", ".hidden.png"), "x");
     assert.ok(existsSync(path.join(x, "test")) && existsSync(path.join(x, "store")) && existsSync(path.join(x, "package.json")));
+    commit(root);
     const r = pack(root);
     assert.equal(r.status, 0, r.stderr);
     assert.deepEqual(distOf(root), [zipName()]);
@@ -161,6 +196,7 @@ test("pack_builds_zip", async (t) => {
     const root = scratch(st);
     const file = path.join(root, "extension", "manifest.json");
     writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), version: "2.10.0.7" }, null, 2) + "\n");
+    commit(root);
     const r = pack(root);
     assert.equal(r.status, 0, r.stderr);
     assert.deepEqual(distOf(root), [zipName("2.10.0.7")]);
@@ -171,6 +207,7 @@ test("pack_builds_zip", async (t) => {
         const root = scratch(sst);
         const file = path.join(root, "extension", "manifest.json");
         writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), version }, null, 2) + "\n");
+        commit(root);
         const r = pack(root);
         assert.notEqual(r.status, 0);
         assert.ok(!existsSync(path.join(root, "dist")), "no dist/ at all");
@@ -214,6 +251,7 @@ test("pack_strips_key", async (t) => {
     const file = path.join(root, "extension", "manifest.json");
     const { key, ...rest } = JSON.parse(readFileSync(file, "utf8"));
     writeFileSync(file, JSON.stringify(rest, null, 2) + "\n");
+    commit(root);
     assert.equal(pack(root).status, 0);
     const zm = readZip(readFileSync(path.join(root, "dist", zipName()))).find((e) => e.name === "manifest.json");
     assert.deepEqual(JSON.parse(zm.data.toString("utf8")), rest);
@@ -238,9 +276,10 @@ test("pack_refuses_secrets", async (t) => {
     }, "extension/readme.md"],
   ];
   for (const [what, plant, named] of cases) {
-    await t.test(what + ": exits non-zero, writes no zip and names the file", (st) => {
+    await t.test(what + ", committed: exits non-zero, writes no zip and names the file", (st) => {
       const root = scratch(st);
       plant(path.join(root, "extension"));
+      commit(root);
       const r = pack(root);
       assert.notEqual(r.status, 0);
       assert.ok(!existsSync(path.join(root, "dist")), "no dist/ at all: nothing is written before the checks pass");
@@ -248,6 +287,36 @@ test("pack_refuses_secrets", async (t) => {
       assert.ok(!r.stderr.includes(MARK) && !r.stdout.includes(MARK), "the file's content is not printed");
     });
   }
+  // only files git tracks are zipped, and only from a clean tree: anything else under extension/ could be a secret
+  const strays = [
+    ["a file git does not track", (x) => writeFileSync(path.join(x, "local-config.json"), MARK), "?? extension/local-config.json"],
+    ["a binary key git does not track", (x) => writeFileSync(path.join(x, "signing.der"), Buffer.from([0x30, 0x82, 0x04, 0xbd, 0x02, 0x01, 0x00, ...Buffer.from(MARK)])),
+      "?? extension/signing.der"],
+    ["a backup copy git does not track", (x) => writeFileSync(path.join(x, "popup.js.orig"), MARK), "?? extension/popup.js.orig"],
+    ["a file git ignores", (x) => {
+      mkdirSync(path.join(x, "node_modules", "x"), { recursive: true });
+      writeFileSync(path.join(x, "node_modules", "x", "index.js"), MARK);
+    }, "!! extension/node_modules/"],
+    ["a tracked file changed and not committed", (x) => appendFileSync(path.join(x, "popup.js"), "\n// " + MARK + "\n"), " M extension/popup.js"],
+  ];
+  for (const [what, plant, named] of strays) {
+    await t.test(what + ": exits non-zero, writes nothing and names it", (st) => {
+      const root = scratch(st);
+      plant(path.join(root, "extension"));
+      const r = pack(root);
+      assert.notEqual(r.status, 0);
+      assert.ok(!existsSync(path.join(root, "dist")), "no dist/ at all");
+      assert.ok(r.stderr.includes(named), r.stderr);
+      assert.ok(!r.stderr.includes(MARK) && !r.stdout.includes(MARK), "the file's content is not printed");
+    });
+  }
+  await t.test("outside a git checkout: exits non-zero and writes nothing", (st) => {
+    const root = scratch(st, { git: false });
+    const r = pack(root);
+    assert.notEqual(r.status, 0);
+    assert.ok(!existsSync(path.join(root, "dist")), "no dist/ at all");
+    assert.match(r.stderr, /git checkout/);
+  });
   await t.test("an earlier zip is left as it was, not rewritten", (st) => {
     const root = scratch(st);
     assert.equal(pack(root).status, 0);
@@ -267,6 +336,18 @@ test("listing_complete", async (t) => {
     for (const k of ["Summary", "Description", "Single purpose", "Permission justifications", "Remote code",
       "Privacy practices", "Privacy policy"]) {
       assert.ok(s.has(k) && s.get(k).length > 0, "a section " + k);
+    }
+  });
+  await t.test("the owner's note: a draft first for the store id, then bin/pack again on main before Submit", () => {
+    const note = md.slice(0, md.indexOf("\n## "));
+    for (const re of [/draft/i, /store id/i, /BX5/, /BX6/, /item 5/, /bin\/pack/, /\bmain\b/, /\bSubmit\b/]) assert.match(note, re);
+    assert.ok(note.indexOf("bin/pack on main") < note.lastIndexOf("Submit"), "pack again, then Submit");
+  });
+  await t.test("test instructions for the store's reviewers: ADE on the same computer, where to get it, how to share", () => {
+    const ti = s.get("Test instructions") || "";
+    for (const re of [/same computer/i, /https:\/\/github\.com\/better-ade\/ade-cli\b/, /bin\/browser extension install/,
+      /Allow /, /Share this tab/, /code/i, /Stop/]) {
+      assert.match(ti, re);
     }
   });
   await t.test("the summary is one line of at most 132 characters", () => {
@@ -330,7 +411,7 @@ test("privacy_policy_present", async (t) => {
   await t.test("it names what is read", () => {
     const r = s.get("What it reads") || "";
     for (const re of [/text/, /structure/, /screenshot/i, /only (a|one|the) tab you share/i, /sites you allowed/i, /debugger bar/i,
-      /address/, /web history/i]) {
+      /address/, /web history/i, /frames[^.]*from other sites/i]) {
       assert.match(r, re);
     }
   });
@@ -343,6 +424,7 @@ test("privacy_policy_present", async (t) => {
   await t.test("it names what is never sent or kept", () => {
     const n = s.get("What it never does") || "";
     for (const re of [/server of ours/i, /browsing history/i, /sell/i, /share/i]) assert.match(n, re);
+    assert.doesNotMatch(n, /site you did not allow/i, "a shared page's screenshot shows the frames it embeds from other sites");
   });
   await t.test("it says what it keeps, and how to reach us", () => {
     assert.match(s.get("What it keeps") || "", /sites you allowed/i);

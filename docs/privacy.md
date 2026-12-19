@@ -10,6 +10,9 @@ asks, ADE Browser reads that tab's:
 - structure: the page's accessibility tree, such as its headings, links and buttons;
 - screenshots, taken when the agent asks for one.
 
+A page can embed frames from other sites, such as ads or videos. A screenshot shows them, and the page's text and
+structure can include them.
+
 It also reads the shared tab's address, to check it against the sites you allowed, and tells the ADE hub its site when
 you share it. The store counts this as web history; ADE Browser keeps none. When you click its button, the popup reads
 the address of the tab you are on, to show its site; that stays in the browser unless you share the tab.
@@ -33,7 +36,7 @@ in the popup deletes it from the list; removing the extension deletes the list.
 - It never sends anything to a server of ours. We run no server for it.
 - It keeps no browsing history.
 - It does not sell or share your data.
-- It never reads the content of a tab you did not share, or of a site you did not allow.
+- It never reads a tab you did not share, and the share pauses when the shared tab leaves your allowed sites.
 
 ## Contact
 Questions and reports: https://github.com/better-ade/ade-browser-extension/issues

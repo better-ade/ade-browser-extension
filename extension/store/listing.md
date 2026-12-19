@@ -1,7 +1,8 @@
 # ADE Browser: Chrome Web Store listing
 
-For the owner: upload the zip from bin/pack as a draft first, which gives the store id; press Submit only once BX5 and
-BX6 (reading and acting) are merged.
+For the owner: upload today's zip as a draft only, to get the store id; do not Submit it. After BX5, BX6 (reading and
+acting) and the hub's item 5 of story BX11 (the store id) are merged, run bin/pack on main, upload that zip to the
+draft, check the test instructions below against ADE, then Submit.
 
 The text for the store's dashboard (story BX11). Brave installs from the same listing, as "Add to Brave". The summary
 is also the manifest's description, which the store shows from the package.
@@ -28,6 +29,17 @@ allowed. ADE Browser sends what it reads only to the ADE hub on your computer. Y
 model service you set up in ADE, under your own account.
 
 ADE Browser is open source: https://github.com/better-ade/ade-browser-extension
+
+## Test instructions
+ADE Browser does nothing on its own: it needs ADE running on the same computer.
+1. Install ADE from https://github.com/better-ade/ade-cli (one line in its README), then run `ade setup` to make a hub.
+2. In the hub, run `bin/browser extension install`. It puts ADE's native messaging host in place for Chrome and Brave.
+3. Start an agent session in ADE and ask the agent to open a site, for example https://example.com, in the browser. It
+   asks for a tab and shows a short code.
+4. Open that site in a tab, click the ADE Browser button, and press "Allow https://example.com for <folder>".
+5. Check that the code matches the one in the agent's message, then press "Share this tab with <folder>". The badge
+   reads ADE, the browser shows its debugging bar, and the agent can read and act in that tab.
+6. Press Stop in the popup to end the share.
 
 ## Single purpose
 Let an ADE agent read and act only in a tab you share, on sites you allow, in your own Chrome or Brave. It does nothing without ADE on the same computer.
@@ -62,7 +74,7 @@ No. All of ADE Browser's code is in the package. It loads no code from elsewhere
 ## Privacy practices
 Data usage, one answer for each kind of data the dashboard lists:
 - Website content: Yes. The text, structure and screenshots of the one tab you share, on sites you allowed, read when
-  your ADE agent asks.
+  your ADE agent asks. A screenshot also shows any frames the page embeds from other sites.
 - Web history: Yes. The shared tab's address, read to check it against the sites you allowed; its site goes to the ADE
   hub with the share. It keeps no history and reads no other tab's address.
 - User activity: No. It does not watch your clicks, keys, scrolling or network traffic.

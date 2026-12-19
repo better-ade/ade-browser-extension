@@ -29,6 +29,7 @@ REPO = HERE.parent.parent
 ICONS = REPO / "extension" / "icons"
 STORE = REPO / "extension" / "store"
 SERVED = ("/extension/", "/tools/store-pictures/")
+ROOTS = (REPO / "extension", HERE)  # the fixture pages, and the real popup and icons they show
 
 NAVY = (31, 58, 95, 255)
 WHITE = (255, 255, 255, 255)
@@ -66,13 +67,29 @@ def icon(size):
 
 
 class FixtureHandler(http.server.SimpleHTTPRequestHandler):
-    """Serves only this folder and extension/, quietly."""
+    """Serves only files inside this folder and extension/, quietly: the path is resolved first, so ../ or a link
+    cannot reach anything else in the repo."""
+
+    def allowed(self):
+        if not self.path.split("?", 1)[0].startswith(SERVED):
+            return False
+        try:
+            target = pathlib.Path(self.translate_path(self.path)).resolve()
+        except (OSError, ValueError):
+            return False
+        return any(target == root or root in target.parents for root in ROOTS)
 
     def do_GET(self):
-        if not self.path.split("?", 1)[0].startswith(SERVED):
+        if not self.allowed():
             self.send_error(404)
             return
         super().do_GET()
+
+    def do_HEAD(self):
+        if not self.allowed():
+            self.send_error(404)
+            return
+        super().do_HEAD()
 
     def log_message(self, *args):
         pass
