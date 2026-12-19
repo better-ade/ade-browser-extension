@@ -1,7 +1,9 @@
 // ADE Browser's service worker (story BX1): the person shares one tab from the popup; Stop, a closed tab, Chrome's own
-// bar, the agent's session ending, or the computer going idle ends the share. The wire contract with the native host is
-// in .ade/context/browser-extension.md.
+// bar, the agent's session ending, or the computer going idle ends the share. Story BX2: only on the sites the person
+// allowed for that folder, checked when each command runs and again when it has run, one command at a time. The wire
+// contract with the native host is in .ade/context/browser-extension.md.
 import { checkCdp } from "./cdp-policy.js";
+import { createSites, originOf } from "./sites.js";
 
 export const HOST = "dev.ade.browser";
 export const IDLE_SECONDS = 300;
@@ -24,6 +26,47 @@ function endedText(reason) {
 
 function text(v) { return typeof v === "string" && v.length > 0 && v.length <= 512; }
 
+// story BX2: the refusal for a page off the folder's list; the origin is JSON-quoted because the page controls it
+function notAllowed(origin) {
+  return "site not allowed: " + JSON.stringify(origin === null ? "this page" : origin) + "; add it from the ADE Browser button";
+}
+
+// story BX2: a command's own navigations move the page by design, so their answer is never refused for that
+const NAVIGATIONS = Object.freeze(["Page.navigate", "Page.navigateToHistoryEntry"]);
+const CHANGED = "the page changed while the command ran; try again";
+
+function entriesOf(h) { return h && typeof h === "object" && Array.isArray(h.entries) ? h.entries : []; }
+
+// the current entry of the tab's own navigation history, { id, url } or null; while a back or forward is still loading,
+// Chrome gives that pending entry, so the main frame is read too (frameUrl)
+function currentEntry(h) {
+  const entries = entriesOf(h);
+  const i = h && typeof h === "object" ? h.currentIndex : undefined;
+  if (!Number.isInteger(i) || i < 0 || i >= entries.length) return null;
+  const e = entries[i];
+  return e && typeof e === "object" && typeof e.url === "string" ? { id: e.id, url: e.url } : null;
+}
+
+// the address the main frame has committed, from Page.getFrameTree
+function frameUrl(t) {
+  const tree = t && typeof t === "object" ? t.frameTree : undefined;
+  const frame = tree && typeof tree === "object" ? tree.frame : undefined;
+  return frame && typeof frame === "object" && typeof frame.url === "string" ? frame.url : null;
+}
+
+// story BX2: a call's params, copied once as plain data the moment the call is made; what the caller changes later, or
+// a getter gives the second time, never reaches the checks or Chrome
+function plain(params) {
+  if (params === undefined) return undefined;
+  let json;
+  try { json = JSON.stringify(params); } catch (e) { json = undefined; }
+  if (typeof json !== "string") throw new Error("not allowed: params that are not plain data");
+  return JSON.parse(json);
+}
+
+// a failed history read while the share still stands: the tab has gone
+class TabGone extends Error {}
+
 // the host's list of folders waiting for a tab, kept to plain strings
 function cleanEntries(list) {
   if (!Array.isArray(list)) return [];
@@ -33,10 +76,11 @@ function cleanEntries(list) {
 
 export function createBackground(chrome, port, opts = {}) {
   const commands = opts.commands || NO_COMMANDS;
-  let shared = null;          // { tabId, folder, hub, hubName, code, ready } or null
+  let shared = null;          // { tabId, folder, hub, hubName, code, ready, origin, reads, turn } or null
   let ended = null;           // why the last share ended (null: never shared)
   let waiting = [];           // [{ folder, hub, hubName, code }] from the host
   const pending = new Map();  // command id -> the share it runs in
+  const sites = createSites(chrome.storage.local);
 
   function post(msg) { try { port.postMessage(msg); } catch (e) { /* the host is gone */ } }
   function badge(value) {
@@ -44,11 +88,23 @@ export function createBackground(chrome, port, opts = {}) {
   }
 
   function state() {
-    const s = shared && shared.ready ? { folder: shared.folder, hub: shared.hub, hubName: shared.hubName, code: shared.code } : null;
+    const s = shared && shared.ready
+      ? { folder: shared.folder, hub: shared.hub, hubName: shared.hubName, code: shared.code, origin: shared.origin } : null;
     return { shared: s, waiting: waiting.map((e) => ({ ...e })), ended };
   }
 
-  // one tab at a time, and only with the code the host listed for that folder
+  // the popup's view (story BX2): the state, each folder's sites, and whether the shared tab is off its list
+  async function view() {
+    const v = state();
+    v.waiting = await Promise.all(v.waiting.map(async (e) => ({ ...e, sites: await sites.list(e.hub, e.folder) })));
+    if (v.shared) {
+      v.shared.sites = await sites.list(v.shared.hub, v.shared.folder);
+      v.shared.paused = v.shared.origin === null || !v.shared.sites.includes(v.shared.origin);
+    }
+    return v;
+  }
+
+  // one tab at a time, only with the code the host listed for that folder, and only on a site on that folder's list
   async function share(tabId, hub, folder, code) {
     if (!Number.isInteger(tabId) || tabId < 0) return { ok: false, error: "no tab to share" };
     if (shared) return { ok: false, error: "a tab is already shared with " + shared.folder };
@@ -56,14 +112,21 @@ export function createBackground(chrome, port, opts = {}) {
     if (!entry || typeof code !== "string" || entry.code !== code) {
       return { ok: false, error: "that code is not the one the agent's session gave" };
     }
-    const mine = { tabId, folder, hub, hubName: entry.hubName, code, ready: false };
+    const mine = { tabId, folder, hub, hubName: entry.hubName, code, ready: false, origin: null, reads: 0,
+      turn: Promise.resolve() };
     shared = mine;
     let origin = null;
     try {
-      const tab = await chrome.tabs.get(tabId);
-      const u = new URL(tab.url);
-      origin = u.origin === "null" ? null : u.origin;
+      const tab = await chrome.tabs.get(tabId);   // activeTab, granted by the click, gives the url this once
+      origin = originOf(tab && tab.url);
     } catch (e) { origin = null; }
+    let listed = false;
+    try { listed = origin !== null && await sites.allowed(hub, folder, origin); } catch (e) { listed = false; }
+    if (!listed && shared === mine) {
+      shared = null;
+      return { ok: false, error: notAllowed(origin) };
+    }
+    mine.origin = origin;
     try {
       if (shared !== mine) throw new Error(endedText(ended));
       await chrome.debugger.attach({ tabId }, "1.3");
@@ -79,6 +142,8 @@ export function createBackground(chrome, port, opts = {}) {
     ended = null;
     badge("ADE");
     post({ type: "shared", folder, hub, origin, code });
+    // the tab may have moved while Chrome connected: read where it is now, so the popup says "Paused" if it must
+    try { await pageEntry(mine); } catch (e) { /* the guard reads it again before any command */ }
     return { ok: true };
   }
 
@@ -101,11 +166,137 @@ export function createBackground(chrome, port, opts = {}) {
     return true;
   }
 
-  // the only CDP door: the policy first, and only for the share the command runs in
-  async function cdp(method, params, owner) {
+  // the only CDP door: the policy first, and only for the share the command runs in, on a copy of the params made on
+  // entry, before waiting for its turn (a command's calls run one after another); a navigate only to a listed site, sent
+  // as the address that was checked; back or forward only to an entry of the tab's history on the list, sent as its id
+  // alone (story BX2)
+  async function cdp(method, raw, owner, turn = null) {
+    const params = plain(raw);
+    if (turn) await turn();
     if (!owner || shared !== owner) throw new Error("the share ended");
     checkCdp(method, params);
-    return chrome.debugger.sendCommand({ tabId: owner.tabId }, method, params);
+    let sent = params;
+    if (method === "Page.navigate") {
+      const target = originOf(params.url);
+      if (target === null || !(await sites.allowed(owner.hub, owner.folder, target))) throw new Error(notAllowed(target));
+      if (shared !== owner) throw new Error("the share ended");
+      sent = { ...params, url: new URL(params.url).href };
+    } else if (method === "Page.navigateToHistoryEntry") {
+      const entryId = params && typeof params === "object" ? params.entryId : undefined;
+      const h = Number.isInteger(entryId) ? await cdp("Page.getNavigationHistory", {}, owner) : null;
+      const entry = entriesOf(h).find((e) => e && typeof e === "object" && e.id === entryId);
+      if (!entry) throw new Error("not allowed: Page.navigateToHistoryEntry to an entry not in the tab's history");
+      const target = originOf(entry.url);
+      if (target === null || !(await sites.allowed(owner.hub, owner.folder, target))) throw new Error(notAllowed(target));
+      if (shared !== owner) throw new Error("the share ended");
+      sent = { entryId };
+    }
+    return chrome.debugger.sendCommand({ tabId: owner.tabId }, method, sent);
+  }
+
+  // the shared tab's current history entry, { id, origin }, never from tabs.get (no tabs permission); the newest read
+  // sets the share's origin
+  async function pageEntry(owner) {
+    const n = ++owner.reads;
+    const e = currentEntry(await cdp("Page.getNavigationHistory", {}, owner));
+    const page = { id: e ? e.id : null, origin: originOf(e ? e.url : null) };
+    if (n === owner.reads) owner.origin = page.origin;
+    return page;
+  }
+
+  // the origin of the address the main frame has committed
+  async function frameOrigin(owner) {
+    return originOf(frameUrl(await cdp("Page.getFrameTree", {}, owner)));
+  }
+
+  // one of the guard's reads; a failure while the share still stands means the tab has gone
+  async function look(owner, read) {
+    if (shared !== owner) throw new Error(endedText(ended));
+    try {
+      return await read(owner);
+    } catch (e) {
+      if (shared !== owner) throw new Error(endedText(ended));
+      throw new TabGone("tab closed");
+    }
+  }
+
+  async function listed(owner, origin) {
+    if (origin === null || !(await sites.allowed(owner.hub, owner.folder, origin))) throw new Error(notAllowed(origin));
+  }
+
+  // story BX2: before a command runs, the page now must be on the folder's list: its history entry, then the address
+  // its main frame has committed; gives what it saw
+  async function guard(owner) {
+    const page = await look(owner, pageEntry);
+    await listed(owner, page.origin);
+    const frame = await look(owner, frameOrigin);
+    await listed(owner, frame);
+    return { id: page.id, origin: page.origin, frame };
+  }
+
+  // story BX2: once a call has run, the page must still be the one the guard saw, or the answer may be another page's
+  async function samePage(owner, seen) {
+    const page = await look(owner, pageEntry);
+    if (page.id !== seen.id || page.origin !== seen.origin) throw new Error(CHANGED);
+    if ((await look(owner, frameOrigin)) !== seen.frame) throw new Error(CHANGED);
+  }
+
+  // a command's own CDP calls run one after another. After a read or an act, the page must still be the one seen before
+  // the next call and at the end; after a navigation, the next call is checked against the page it landed on. Once the
+  // command has finished, it can make no more calls.
+  async function runCommand(owner, seen, fn, args) {
+    let calls = Promise.resolve();
+    let moved = false;    // a navigation was sent: what the guard saw is stale
+    let looked = false;   // a read or an act was sent since the page was last checked
+    let closed = false;
+    const ctx = Object.freeze({
+      cdp: (method, raw) => {
+        if (closed) return Promise.reject(new Error("the command has finished"));
+        const before = calls;
+        const call = cdp(method, raw, owner, async () => {
+          await before;
+          if (moved) { seen = await guard(owner); moved = false; }
+          else if (looked) { await samePage(owner, seen); looked = false; }
+          if (NAVIGATIONS.includes(method)) moved = true; else looked = true;
+        });
+        calls = before.then(() => call).then(() => {}, () => {});   // a call refused at once still waits its turn
+        return call;
+      },
+    });
+    let result, failed = false, error;
+    try {
+      result = await fn(ctx, args);
+    } catch (e) {
+      failed = true;
+      error = e;
+    } finally {
+      closed = true;
+      await calls;
+    }
+    if (looked) await samePage(owner, seen);   // an error after a read is checked like an answer
+    if (failed) throw error;
+    return result;
+  }
+
+  // one command at a time in a share: the next is checked only once the one before has answered. One that Stop answered
+  // while it waited is refused by the guard before any call, since the share has ended.
+  async function run(s, id, msg) {
+    let reply;
+    try {
+      const seen = await guard(s);
+      const args = msg.args === undefined ? {} : msg.args;
+      reply = { id, ok: true, result: await runCommand(s, seen, commands[msg.cmd], args) };
+    } catch (e) {
+      if (e instanceof TabGone && pending.get(id) === s) {   // the tab has gone: end the share, then say so plainly
+        pending.delete(id);
+        await stop("tab closed");
+        return post({ id, ok: false, error: "tab closed" });
+      }
+      reply = { id, ok: false, error: String((e && e.message) || e) };
+    }
+    if (pending.get(id) !== s) return undefined;   // Stop has answered it already
+    pending.delete(id);
+    return post(reply);
   }
 
   // a command from the host: { id, folder, hub, cmd, args }; the agent names a command, never a CDP method
@@ -120,16 +311,9 @@ export function createBackground(chrome, port, opts = {}) {
     }
     if (pending.has(id)) return post({ id, ok: false, error: "a command with this id is still running" });
     pending.set(id, s);
-    const ctx = Object.freeze({ cdp: (method, params) => cdp(method, params, s) });
-    let reply;
-    try {
-      reply = { id, ok: true, result: await commands[msg.cmd](ctx, msg.args === undefined ? {} : msg.args) };
-    } catch (e) {
-      reply = { id, ok: false, error: String((e && e.message) || e) };
-    }
-    if (pending.get(id) !== s) return undefined;   // Stop has answered it already
-    pending.delete(id);
-    return post(reply);
+    const turn = s.turn.then(() => run(s, id, msg));
+    s.turn = turn.then(() => {}, () => {});
+    return turn;
   }
 
   function onHost(msg) {
@@ -142,16 +326,26 @@ export function createBackground(chrome, port, opts = {}) {
     if (msg.type === undefined && (typeof msg.id === "number" || typeof msg.id === "string")) dispatch(msg);
   }
 
-  // only the extension's own popup page may ask, never a page or another extension
+  // story BX2: the person allows a site for a folder an agent session is waiting on, or the shared one
+  function allow(m) {
+    const known = waiting.some((e) => e.hub === m.hub && e.folder === m.folder)
+      || (shared !== null && shared.hub === m.hub && shared.folder === m.folder);
+    if (!known) return Promise.resolve({ ok: false, error: "no agent session is waiting for that folder" });
+    return sites.add(m.hub, m.folder, m.origin).then(() => ({ ok: true }));
+  }
+
+  // only the extension's own popup page may ask, never a page or another extension; so only the popup changes a list
   function fromPopup(sender) {
     return !!sender && sender.id === chrome.runtime.id && !sender.tab && sender.url === chrome.runtime.getURL("popup.html");
   }
   function onPopup(msg, sender, sendResponse) {
     if (!fromPopup(sender) || !msg || typeof msg !== "object") return false;
     let work;
-    if (msg.type === "state") work = Promise.resolve(state());
+    if (msg.type === "state") work = view();
     else if (msg.type === "share") work = share(msg.tabId, msg.hub, msg.folder, msg.code);
     else if (msg.type === "stop") work = stop("person").then((was) => ({ ok: true, stopped: was }));
+    else if (msg.type === "allow") work = allow(msg);
+    else if (msg.type === "remove") work = sites.remove(msg.hub, msg.folder, msg.origin).then(() => ({ ok: true }));
     else return false;
     work.then(sendResponse, (e) => sendResponse({ ok: false, error: String((e && e.message) || e) }));
     return true;
@@ -160,6 +354,11 @@ export function createBackground(chrome, port, opts = {}) {
   chrome.idle.setDetectionInterval(IDLE_SECONDS);
   chrome.idle.onStateChanged.addListener((s) => { if (s === "idle" || s === "locked") stop("idle"); });
   chrome.tabs.onRemoved.addListener((tabId) => { if (shared && shared.tabId === tabId) stop("tab closed"); });
+  // story BX2: the shared tab moved by itself (a redirect, a link): read where it is, so the popup can say "Paused"
+  chrome.tabs.onUpdated.addListener((tabId, info) => {
+    const s = shared;
+    if (s && s.ready && s.tabId === tabId && info && typeof info.status === "string") pageEntry(s).catch(() => {});
+  });
   chrome.debugger.onDetach.addListener((source, reason) => {
     if (shared && source && source.tabId === shared.tabId) stop(reason === "target_closed" ? "tab closed" : "browser", { detached: true });
   });

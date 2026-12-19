@@ -10,6 +10,7 @@ const LIST = [
   "Input.dispatchMouseEvent", "Input.dispatchKeyEvent", "Input.insertText",
   "Page.enable", "Page.captureScreenshot", "Page.navigate", "Page.getNavigationHistory",
   "Page.navigateToHistoryEntry", "Runtime.callFunctionOn",
+  "Page.getFrameTree",   // story BX2: the guard reads the main frame's committed address (read-only)
 ];
 const REFUSED = [
   "Runtime.evaluate", "Runtime.compileScript", "Runtime.runScript", "Page.addScriptToEvaluateOnNewDocument",
@@ -27,7 +28,10 @@ test("cdp_policy_allowlist", async (t) => {
     assert.ok(Object.isFrozen(FIXED_FUNCTIONS));
     assert.throws(() => { ALLOWED.push("Runtime.evaluate"); }, TypeError);
     assert.throws(() => { FIXED_FUNCTIONS.mine = "function () {}"; }, TypeError);
-    for (const m of LIST.filter((m) => m !== "Runtime.callFunctionOn")) assert.doesNotThrow(() => checkCdp(m, {}), m);
+    // Page.navigate needs an http or https url (story BX2, navigate_target_checked)
+    for (const m of LIST.filter((m) => m !== "Runtime.callFunctionOn")) {
+      assert.doesNotThrow(() => checkCdp(m, m === "Page.navigate" ? { url: "https://example.test/" } : {}), m);
+    }
   });
   await t.test("everything else is refused", () => {
     for (const m of REFUSED) assert.throws(() => checkCdp(m, {}), /^Error: not allowed/, JSON.stringify(m));
@@ -57,10 +61,10 @@ test("cdp_policy_allowlist", async (t) => {
       assert.equal(r.ok, false);
       assert.match(r.error, /^not allowed/);
     }
-    assert.deepEqual(w.calls("sendCommand"), []);
-    w.host({ id: ++id, folder: "projects/a", hub: HUB, cmd: "raw", args: { method: "Page.getNavigationHistory", params: {} } });
+    assert.deepEqual(w.commandCalls(), [], "only the guard's history reads reached Chrome");
+    w.host({ id: ++id, folder: "projects/a", hub: HUB, cmd: "raw", args: { method: "Page.enable", params: {} } });
     await settle();
-    assert.deepEqual(w.calls("sendCommand"), [["sendCommand", 7, "Page.getNavigationHistory"]]);
+    assert.deepEqual(w.commandCalls(), [["sendCommand", 7, "Page.enable"]]);
     assert.deepEqual(w.replies().at(-1), { id, ok: true, result: {} });
   });
 });
