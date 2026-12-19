@@ -9,3 +9,4 @@
 
 `bash tests/run.sh`: the extension's node tests (each acceptance criterion by name, none skipped), then a gitleaks scan
 of the history when gitleaks is installed. CI runs it on Ubuntu and macOS.
+Approved by the owner on 2026-12-19; changing it needs their approval again.
