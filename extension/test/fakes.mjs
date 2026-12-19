@@ -22,13 +22,27 @@ function event() {
     fire: (...a) => fns.map((f) => f(...a)) };
 }
 
+// story BX2: BX1's tests share a tab on example.test, so the fake's storage starts with that origin allowed for both
+// waiting folders. BX2's own tests start from `sites: {}` or their own lists.
+export const EXAMPLE_ALLOWED = Object.freeze({
+  [HUB + "|projects/a"]: ["https://example.test"],
+  [HUB + "|ops/b"]: ["https://example.test"],
+});
+
 // world(): chrome, port, and one ordered log of what the extension asked Chrome and the host to do.
 // sendCommand calls stay in flight (w.inflight) until the test answers them, unless `send` answers at once.
-export function world({ attachError = null, detachError = null, send = null } = {}) {
+// Page.getNavigationHistory is the one exception (story BX2): the fake answers it at once from w.page, the shared tab's
+// committed address, with the current entry between an earlier and a later one; w.page = null is a tab that has gone
+// (the read fails, as Chrome's does), and w.holdHistory = true keeps it in flight like any other call.
+// tabs.get and tabs.query give w.page as the tab's url (activeTab, granted by the click); w.noTabUrls = true gives no
+// url or title, as Chrome does without the tabs permission once activeTab has lapsed.
+export function world({ attachError = null, detachError = null, send = null, sites = EXAMPLE_ALLOWED, page = "https://example.test/page" } = {}) {
   const log = [];
-  const ev = { idle: event(), removed: event(), detach: event(), message: event(), portMessage: event(), portDisconnect: event() };
+  const ev = { idle: event(), removed: event(), updated: event(), detach: event(), message: event(), portMessage: event(), portDisconnect: event() };
   const inflight = [];
-  const w = { log, ev, inflight, badge: undefined };
+  const store = new Map(Object.entries(JSON.parse(JSON.stringify(sites))));
+  const w = { log, ev, inflight, store, badge: undefined, page, holdHistory: false, noTabUrls: false };
+  const copy = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
   w.chrome = {
     runtime: { id: EXT_ID, getURL: (p) => `chrome-extension://${EXT_ID}/${p}`, onMessage: ev.message },
     debugger: {
@@ -36,6 +50,15 @@ export function world({ attachError = null, detachError = null, send = null } = 
       detach: async (target) => { log.push(["detach", target.tabId]); if (detachError) throw new Error(detachError); },
       sendCommand: (target, method, params) => {
         log.push(["sendCommand", target.tabId, method]);
+        if (method === "Page.getNavigationHistory") {
+          if (w.holdHistory) return new Promise((resolve, reject) => inflight.push({ method, params, resolve, reject }));
+          if (w.page === null) return Promise.reject(new Error("No tab with given id " + target.tabId + "."));
+          return Promise.resolve({ currentIndex: 1, entries: [
+            { id: 1, url: "about:blank", title: "", transitionType: "typed" },
+            { id: 2, url: w.page, title: "a page", transitionType: "link" },
+            { id: 3, url: "https://forward.test/", title: "a later page", transitionType: "link" },
+          ] });
+        }
         if (send) return Promise.resolve(send(method, params));
         return new Promise((resolve, reject) => inflight.push({ method, params, resolve, reject }));
       },
@@ -43,7 +66,27 @@ export function world({ attachError = null, detachError = null, send = null } = 
     },
     action: { setBadgeText: async ({ text }) => { log.push(["badge", text]); w.badge = text; } },
     idle: { setDetectionInterval: (s) => { log.push(["idleInterval", s]); }, onStateChanged: ev.idle },
-    tabs: { onRemoved: ev.removed, query: async () => [{ id: 7 }], get: async (tabId) => ({ id: tabId, url: "https://example.test/page" }) },
+    tabs: {
+      onRemoved: ev.removed,
+      onUpdated: ev.updated,
+      query: async () => [w.noTabUrls || w.page === null ? { id: 7 } : { id: 7, url: w.page, title: "a page" }],
+      get: async (tabId) => {
+        log.push(["tabs.get", tabId]);
+        return w.noTabUrls || w.page === null ? { id: tabId, status: "complete" } : { id: tabId, url: w.page, title: "a page" };
+      },
+    },
+    storage: {
+      local: {
+        get: async (key) => {
+          log.push(["storage.get", key]);
+          const out = {};
+          for (const k of [].concat(key)) if (store.has(k)) out[k] = copy(store.get(k));
+          return out;
+        },
+        set: async (items) => { log.push(["storage.set", Object.keys(items)]); for (const [k, v] of Object.entries(items)) store.set(k, copy(v)); },
+        remove: async (key) => { log.push(["storage.remove", key]); for (const k of [].concat(key)) store.delete(k); },
+      },
+    },
   };
   w.port = {
     posted: [],
@@ -62,6 +105,10 @@ export function world({ attachError = null, detachError = null, send = null } = 
   w.sent = (type) => w.port.posted.filter((m) => m.type === type);
   w.replies = () => w.port.posted.filter((m) => Object.prototype.hasOwnProperty.call(m, "id"));
   w.calls = (name) => log.filter((e) => e[0] === name);
+  // the CDP calls a command made itself, leaving out the guard's history read (story BX2)
+  w.commandCalls = () => w.calls("sendCommand").filter((c) => c[2] !== "Page.getNavigationHistory");
+  // the shared tab lands on url, and Chrome says so the way it does without the tabs permission: a status, no url
+  w.navigate = (url, tabId = 7) => { w.page = url; ev.updated.fire(tabId, { status: "loading" }, { id: tabId }); ev.updated.fire(tabId, { status: "complete" }, { id: tabId }); };
   return w;
 }
 

@@ -38,7 +38,7 @@ function bodyOf(src, name) {
 test("no_dynamic_code_and_one_cdp_door", async (t) => {
   const files = shipped();
   await t.test("the shipped files are the expected ones", () => {
-    assert.deepEqual(files, ["background.js", "cdp-policy.js", "manifest.json", "package.json", "popup.html", "popup.js"]);
+    assert.deepEqual(files, ["background.js", "cdp-policy.js", "manifest.json", "package.json", "popup.html", "popup.js", "sites.js"]);
   });
   await t.test("no dynamic code and no remote script", () => {
     const banned = [

@@ -1,31 +1,80 @@
 // ADE Browser's popup (story BX1): one button per folder whose agent session is waiting, or the shared folder and Stop.
 // Folder and hub names come from the host: they go in through textContent only, never as markup.
-function str(v) { return typeof v === "string" ? v : ""; }
+// Story BX2: a folder shares only a site on its list; the popup offers Allow for the tab's site, lists the shared folder's
+// sites each with Remove, and says when the shared tab is paused off its list.
+import { originOf } from "./sites.js";
 
-export function popupModel(state) {
+function str(v) { return typeof v === "string" ? v : ""; }
+function origins(v) { return Array.isArray(v) ? v.filter((o) => typeof o === "string") : []; }
+
+// tabOrigin: the origin of the tab the person clicked from (activeTab), or null
+export function popupModel(state, tabOrigin = null) {
   const s = state && typeof state === "object" ? state : {};
   const sh = s.shared && typeof s.shared === "object" && typeof s.shared.folder === "string" ? s.shared : null;
-  const shared = sh ? { folder: sh.folder, hubName: str(sh.hubName), code: str(sh.code), line: "Shared with " + sh.folder } : null;
+  let shared = null;
+  if (sh) {
+    const origin = typeof sh.origin === "string" ? sh.origin : null;
+    const paused = sh.paused === true;
+    shared = {
+      folder: sh.folder, hub: str(sh.hub), hubName: str(sh.hubName), code: str(sh.code), line: "Shared with " + sh.folder,
+      origin, paused, pausedLine: paused ? "Paused: " + (origin || "this page") + " is not on the list for " + sh.folder : "",
+      allow: paused && origin ? "Allow " + origin + " for " + sh.folder : "",
+      sites: origins(sh.sites).map((o) => ({ origin: o, label: "Remove " + o })),
+    };
+  }
+  const here = typeof tabOrigin === "string" ? tabOrigin : null;
   const list = !shared && Array.isArray(s.waiting) ? s.waiting : [];
   const items = list.filter((e) => e && typeof e.folder === "string" && typeof e.hub === "string" && typeof e.code === "string")
-    .map((e) => ({ folder: e.folder, hub: e.hub, hubName: str(e.hubName), code: e.code, label: "Share this tab with " + e.folder }));
-  return { shared, items, error: str(s.error) };
+    .map((e) => {
+      const allowed = here !== null && origins(e.sites).includes(here);
+      return { folder: e.folder, hub: e.hub, hubName: str(e.hubName), code: e.code, label: "Share this tab with " + e.folder,
+        allowed, allow: here !== null && !allowed ? "Allow " + here + " for " + e.folder : "" };
+    });
+  return { shared, items, origin: here, error: str(s.error) };
 }
 
 export function render(doc, root, model, actions) {
   const el = (tag, value) => { const e = doc.createElement(tag); if (value !== undefined) e.textContent = value; return e; };
   const parts = [el("h1", "ADE Browser")];
   if (model.shared) {
-    parts.push(el("p", model.shared.line));
-    if (model.shared.hubName) parts.push(el("p", "Hub: " + model.shared.hubName));
+    const sh = model.shared;
+    parts.push(el("p", sh.line));
+    if (sh.hubName) parts.push(el("p", "Hub: " + sh.hubName));
+    if (sh.origin) parts.push(el("p", "Site: " + sh.origin));
+    if (sh.paused) parts.push(el("p", sh.pausedLine));
+    if (sh.allow) {
+      const allow = el("button", sh.allow);
+      allow.addEventListener("click", () => actions.allow(sh.hub, sh.folder, sh.origin));
+      parts.push(allow);
+    }
+    if (sh.sites.length) {
+      const ul = el("ul");
+      for (const site of sh.sites) {
+        const remove = el("button", site.label);
+        remove.addEventListener("click", () => actions.remove(sh.hub, sh.folder, site.origin));
+        const li = el("li");
+        li.append(remove);
+        ul.append(li);
+      }
+      parts.push(el("p", "Sites allowed for " + sh.folder + ":"), ul);
+    }
     const stop = el("button", "Stop");
     stop.addEventListener("click", () => actions.stop());
     parts.push(stop);
   } else if (model.items.length) {
+    parts.push(el("p", model.origin ? "This tab: " + model.origin : "Only http and https sites can be shared."));
     for (const item of model.items) {
       const b = el("button");
-      b.append(el("span", item.label), el("span", "Hub: " + item.hubName), el("span", "Code: " + item.code));
-      b.addEventListener("click", () => actions.share(item));
+      if (item.allowed) {
+        b.append(el("span", item.label), el("span", "Hub: " + item.hubName), el("span", "Code: " + item.code));
+        b.addEventListener("click", () => actions.share(item));
+      } else if (item.allow) {
+        b.append(el("span", item.allow), el("span", "Hub: " + item.hubName));
+        b.addEventListener("click", () => actions.allow(item.hub, item.folder, model.origin));
+      } else {   // not a site that can be allowed: shown, but it does nothing
+        b.append(el("span", item.label), el("span", "Hub: " + item.hubName), el("span", "Code: " + item.code));
+        b.setAttribute("disabled", "");
+      }
       parts.push(b);
     }
     parts.push(el("p", "Check that the code matches the one in the agent's message."));
@@ -39,16 +88,33 @@ export function render(doc, root, model, actions) {
 export async function createPopup({ chrome, document, root }) {
   let error = "";
   async function ask(msg) { try { return await chrome.runtime.sendMessage(msg); } catch (e) { return undefined; } }
+  // the tab the person clicked from; activeTab, granted by the click, gives its url
+  async function activeTab() {
+    try { const [tab] = await chrome.tabs.query({ active: true, currentWindow: true }); return tab; } catch (e) { return undefined; }
+  }
   async function refresh() {
-    const state = await ask({ type: "state" });
-    render(document, root, popupModel({ ...(state && typeof state === "object" ? state : {}), error }), { share: onShare, stop: onStop });
+    const [state, tab] = await Promise.all([ask({ type: "state" }), activeTab()]);
+    const model = popupModel({ ...(state && typeof state === "object" ? state : {}), error }, originOf(tab && tab.url));
+    render(document, root, model, { share: onShare, stop: onStop, allow: onAllow, remove: onRemove });
   }
   async function onShare(item) {
     error = "";
-    let tab;
-    try { [tab] = await chrome.tabs.query({ active: true, currentWindow: true }); } catch (e) { tab = undefined; }
+    const tab = await activeTab();
     const r = await ask({ type: "share", tabId: tab && tab.id, folder: item.folder, hub: item.hub, code: item.code });
     if (!r || !r.ok) error = (r && typeof r.error === "string" && r.error) || "the tab was not shared";
+    await refresh();
+  }
+  // story BX2: the origin sent is the one the person saw on the button
+  async function onAllow(hub, folder, origin) {
+    error = "";
+    const r = await ask({ type: "allow", hub, folder, origin });
+    if (!r || !r.ok) error = (r && typeof r.error === "string" && r.error) || "the site was not allowed";
+    await refresh();
+  }
+  async function onRemove(hub, folder, origin) {
+    error = "";
+    const r = await ask({ type: "remove", hub, folder, origin });
+    if (!r || !r.ok) error = (r && typeof r.error === "string" && r.error) || "the site was not removed";
     await refresh();
   }
   async function onStop() {

@@ -18,4 +18,13 @@ export function checkCdp(method, params) {
       throw new Error("not allowed: a function the extension does not ship");
     }
   }
+  // story BX2: navigate only to an http or https page; javascript:, data:, file: and chrome: never reach Chrome
+  if (method === "Page.navigate") {
+    const url = params && typeof params === "object" ? params.url : undefined;
+    let protocol = null;
+    try { protocol = typeof url === "string" ? new URL(url).protocol : null; } catch (e) { protocol = null; }
+    if (protocol !== "http:" && protocol !== "https:") {
+      throw new Error("not allowed: Page.navigate to a page that is not http or https");
+    }
+  }
 }

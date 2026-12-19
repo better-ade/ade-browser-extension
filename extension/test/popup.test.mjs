@@ -40,11 +40,11 @@ test("code_and_hello", async (t) => {
     assert.deepEqual(w.calls("attach"), [["attach", 7, "1.3"]]);
     assert.deepEqual(w.sent("shared"), [{ type: "shared", folder: "ops/b", hub: HUB, origin: "https://example.test", code: "M3X9" }]);
     assert.equal(bg.state().shared.folder, "ops/b");
-    // the popup now shows the folder and Stop, and no share buttons
+    // the popup now shows the folder, its sites each with Remove (story BX2), and Stop, and no share buttons
     const now = findAll(root, "button");
-    assert.deepEqual(now.map((b) => b.textContent), ["Stop"]);
+    assert.deepEqual(now.map((b) => b.textContent), ["Remove https://example.test", "Stop"]);
     assert.ok(root.textContent.includes("ops/b"));
-    now[0].click();
+    now.find((b) => b.textContent === "Stop").click();
     await settle();
     assert.deepEqual(w.sent("stopped"), [{ type: "stopped", folder: "ops/b", hub: HUB, reason: "person" }]);
     assert.equal(findAll(root, "button").length, 2, "the folders are back after Stop");
