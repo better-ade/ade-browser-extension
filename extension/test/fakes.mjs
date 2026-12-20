@@ -37,7 +37,7 @@ export const EXAMPLE_ALLOWED = Object.freeze({
 //   id, as in Chrome. w.page = null is a tab that has gone (the read fails, as Chrome's does), and w.holdHistory = true
 //   keeps the read in flight like any other call.
 // - Page.getFrameTree from w.frame, the main frame's committed address; while w.frame is undefined it is w.page (no
-//   navigation pending). w.frame = null, or w.page = null, fails the read.
+//   navigation pending). w.frame = null, or w.page = null, fails the read. The main frame's id is w.frameId ("MAIN").
 // tabs.get and tabs.query give w.page as the tab's url (activeTab, granted by the click); w.noTabUrls = true gives no
 // url or title, as Chrome does without the tabs permission once activeTab has lapsed.
 // w.holdStorage = true keeps the next storage.get in flight until the test calls w.heldStorage.shift()().
@@ -45,15 +45,24 @@ export const EXAMPLE_ALLOWED = Object.freeze({
 // once (w.enableError fails it) and logged with "share" as a fourth item, so w.commandCalls() leaves it out.
 // w.atFirst = true gives a history whose current entry is the first (no earlier page). w.cdpEvent(method, params) is
 // a CDP event from the shared tab (chrome.debugger.onEvent).
-export function world({ attachError = null, detachError = null, send = null, sites = EXAMPLE_ALLOWED, page = "https://example.test/page" } = {}) {
+// Story BX6a: the first Accessibility.getFullAXTree after each share's Page.enable is the share's own check that the
+// page's main thread answers; it is answered at once with no nodes and logged with "share" too (its params in
+// w.probes). w.dialogAtShare = true never answers it (a dialog blocks the page), and w.probeError fails it.
+// w.holdEnable = true keeps the share's Page.enable in flight until the test calls w.heldEnable().
+// chrome.storage.session is w.session (a Map; pass `session` to share one between two worlds: a worker restart), logged
+// as "session.get" and "session.set"; w.sessionGetError and w.sessionSetError fail them.
+export function world({ attachError = null, detachError = null, send = null, sites = EXAMPLE_ALLOWED, page = "https://example.test/page",
+  session = new Map() } = {}) {
   const log = [];
   const ev = { idle: event(), removed: event(), updated: event(), detach: event(), message: event(), portMessage: event(), portDisconnect: event(),
     cdpEvent: event() };
   const inflight = [];
   const store = new Map(Object.entries(JSON.parse(JSON.stringify(sites))));
   const w = { log, ev, inflight, store, badge: undefined, holdHistory: false, noTabUrls: false, entryId: 10, frame: undefined,
-    earlier: "about:blank", later: "https://forward.test/", holdStorage: false, heldStorage: [], enableError: null, atFirst: false };
+    earlier: "about:blank", later: "https://forward.test/", holdStorage: false, heldStorage: [], enableError: null, atFirst: false,
+    frameId: "MAIN", dialogAtShare: false, probeError: null, holdEnable: false, heldEnable: null, probes: [], session, sessionGetError: null, sessionSetError: null };
   let enables = 0;   // the attaches whose share's Page.enable has been answered
+  let probed = 0;    // the attaches whose share's main-thread check has been made (story BX6a)
   let current = page;
   Object.defineProperty(w, "page", { enumerable: true, get: () => current, set: (v) => { current = v; w.entryId += 1; } });
   const copy = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
@@ -67,7 +76,15 @@ export function world({ attachError = null, detachError = null, send = null, sit
         if (method === "Page.enable" && attaches > enables) {
           enables = attaches;
           log.push(["sendCommand", target.tabId, method, "share"]);
+          if (w.holdEnable) return new Promise((resolve) => { w.heldEnable = () => resolve({}); });
           return w.enableError ? Promise.reject(new Error(w.enableError)) : Promise.resolve({});
+        }
+        if (method === "Accessibility.getFullAXTree" && enables === attaches && attaches > probed) {
+          probed = attaches;
+          log.push(["sendCommand", target.tabId, method, "share"]);
+          w.probes.push(copy(params));
+          if (w.dialogAtShare) return new Promise(() => {});
+          return w.probeError ? Promise.reject(new Error(w.probeError)) : Promise.resolve({ nodes: [] });
         }
         log.push(["sendCommand", target.tabId, method]);
         if (method === "Page.getNavigationHistory") {
@@ -86,7 +103,7 @@ export function world({ attachError = null, detachError = null, send = null, sit
         if (method === "Page.getFrameTree") {
           const url = w.frame === undefined ? w.page : w.frame;
           if (url === null || w.page === null) return Promise.reject(new Error("No tab with given id " + target.tabId + "."));
-          return Promise.resolve({ frameTree: { frame: { id: "MAIN", loaderId: "L" + w.entryId, url, mimeType: "text/html" }, childFrames: [] } });
+          return Promise.resolve({ frameTree: { frame: { id: w.frameId, loaderId: "L" + w.entryId, url, mimeType: "text/html" }, childFrames: [] } });
         }
         if (send) return Promise.resolve(send(method, params));
         return new Promise((resolve, reject) => inflight.push({ method, params, resolve, reject }));
@@ -116,6 +133,20 @@ export function world({ attachError = null, detachError = null, send = null, sit
         },
         set: async (items) => { log.push(["storage.set", Object.keys(items)]); for (const [k, v] of Object.entries(items)) store.set(k, copy(v)); },
         remove: async (key) => { log.push(["storage.remove", key]); for (const k of [].concat(key)) store.delete(k); },
+      },
+      session: {
+        get: async (key) => {
+          log.push(["session.get", key]);
+          if (w.sessionGetError) throw new Error(w.sessionGetError);
+          const out = {};
+          for (const k of [].concat(key)) if (w.session.has(k)) out[k] = copy(w.session.get(k));
+          return out;
+        },
+        set: async (items) => {
+          log.push(["session.set", copy(items)]);
+          if (w.sessionSetError) throw new Error(w.sessionSetError);
+          for (const [k, v] of Object.entries(items)) w.session.set(k, copy(v));
+        },
       },
     },
   };

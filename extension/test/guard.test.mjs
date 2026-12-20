@@ -20,7 +20,7 @@ const AX = "Accessibility.getFullAXTree";
 // a read, an act and a navigate, for the tests only (BX5 and BX6 ship the real ones)
 const COMMANDS = Object.freeze({
   read: (ctx) => ctx.cdp(AX, {}),
-  act: (ctx) => ctx.cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 }),
+  act: (ctx) => ctx.cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1, button: "none" }),   // BX6a's mouse door
   navigate: (ctx, a) => ctx.cdp("Page.navigate", { url: a.url }),
   raw: (ctx, a) => ctx.cdp(a.method, a.params),
   goThenRead: async (ctx, a) => { await ctx.cdp("Page.navigate", { url: a.url }); return ctx.cdp(AX, {}); },

@@ -42,12 +42,29 @@ function selectOption(values) {
 // adds the two above; BX9 adds its own.
 export const FIXED_FUNCTIONS = Object.freeze({ isPassword: String(isPassword), selectOption: String(selectOption) });
 
+const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+// story BX6a: the parts of a plain left click, as act.js sends them
+const MOUSE_TYPES = Object.freeze(["mouseMoved", "mousePressed", "mouseReleased"]);
+const MOUSE_BUTTONS = Object.freeze(["none", "left"]);
+
 export function checkCdp(method, params) {
   if (typeof method !== "string" || !ALLOWED.includes(method)) throw new Error("not allowed: " + String(method));
   if (method === "Runtime.callFunctionOn") {
     const fn = params && typeof params === "object" ? params.functionDeclaration : undefined;
     if (typeof fn !== "string" || !Object.values(FIXED_FUNCTIONS).includes(fn)) {
       throw new Error("not allowed: a function the extension does not ship");
+    }
+    // story BX6a: on the item a ref names only; a context instead would run it on the page's global object
+    if (typeof params.objectId !== "string" || params.objectId === "" || has(params, "executionContextId") || has(params, "uniqueContextId")) {
+      throw new Error("not allowed: Runtime.callFunctionOn on anything but an item (an objectId)");
+    }
+  }
+  // story BX6a: a mouse event is a move, press or release with no button or the left one, and no modifier: no wheel, no
+  // middle or right click, no Ctrl- or Cmd-click (each can open a tab outside the share)
+  if (method === "Input.dispatchMouseEvent") {
+    const p = params && typeof params === "object" ? params : {};
+    if (!MOUSE_TYPES.includes(p.type) || !MOUSE_BUTTONS.includes(p.button) || (has(p, "modifiers") && p.modifiers !== 0)) {
+      throw new Error("not allowed: Input.dispatchMouseEvent other than a plain left click's move, press or release");
     }
   }
   // story BX6: a key event never carries editing commands (one can paste the person's clipboard) or a modifier (Ctrl or

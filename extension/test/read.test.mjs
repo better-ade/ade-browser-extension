@@ -1,5 +1,5 @@
 // story BX5, AC2, AC3 (the extension's half) and AC4: the read commands an agent names, snapshot and screenshot, as the
-// extension ships them (no test command table here)
+// extension ships them (no test command table here). Story BX5a's AC2 (the extension's half): the 4,000-character title and url
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -170,12 +170,54 @@ test("page_text_framed_and_capped", async (t) => {
     assert.ok(r.result.outline.length <= MAX_TEXT, "outline " + r.result.outline.length);
     assert.ok(r.result.outline.length > MAX_TEXT - 1000, "cut near the limit, not emptied");
     assert.ok(r.result.outline.split("\n").every((l) => /^- paragraph "p+" \[ref=e[0-9]+\]$/.test(l)), "cut at a whole line");
-    assert.ok(r.result.title.length <= 2000, "the title is cut too");
+    assert.ok(r.result.title.length <= 4000, "the title is cut too (BX5a: at 4,000; the hub masks, then cuts to 2,000)");
     assert.ok(JSON.stringify(r).length < MAX_TEXT + 10000, "the whole answer stays small");
     // under the limit: nothing cut
     const { w: w2, bg: bg2 } = setup((method) => (method === AX ? tree() : {}));
     await bg2.share(7, HUB, "projects/a", "K7Q2");
     assert.equal((await run(w2, "snapshot")).result.truncated, false);
+  });
+});
+
+// story BX5a, AC2 (the extension's half): the title and the url go up whole to 4,000 characters, so a key across the
+// hub's 2,000 cut reaches the hub whole and is masked there before the hub cuts (bin/browser_mcp.py); past 4,000 they
+// are cut and the answer says so
+test("title_and_url_masked_before_cut", async (t) => {
+  const KEY = "sk-" + "Z9".repeat(20);
+  const base = "https://example.test/?";
+  await t.test("a key that starts at character 1,990 is sent whole, in the title and in the url", async () => {
+    const title = "x".repeat(1988) + " " + KEY + " " + "y".repeat(1960);
+    const url = base + "p".repeat(1989 - base.length - 3) + "&k=" + KEY + "&" + "q".repeat(1960);
+    assert.equal(title.indexOf(KEY), 1989);
+    assert.equal(url.indexOf(KEY), 1989);
+    const { w, bg } = setup((method) => (method === AX ? tree(title) : {}));
+    w.page = url;
+    assert.equal((await bg.share(7, HUB, "projects/a", "K7Q2")).ok, true);
+    const r = await run(w, "snapshot");
+    assert.equal(r.ok, true);
+    assert.equal(r.result.title, title);
+    assert.equal(r.result.url, url);
+    assert.equal(r.result.truncated, false);
+  });
+  await t.test("each is sent at most 4,000 characters long, and a cut says so", async () => {
+    const { w, bg } = setup((method) => (method === AX ? tree("t".repeat(5000)) : {}));
+    w.page = base + "u".repeat(5000);
+    assert.equal((await bg.share(7, HUB, "projects/a", "K7Q2")).ok, true);
+    const r = await run(w, "snapshot");
+    assert.equal(r.ok, true);
+    assert.equal(r.result.title, "t".repeat(4000));
+    assert.equal(r.result.url, (base + "u".repeat(5000)).slice(0, 4000));
+    assert.equal(r.result.truncated, true);
+    for (const [title, url, cut] of [["t".repeat(4000), base + "u".repeat(4000 - base.length), false], ["t".repeat(4001), base, true],
+      ["t", base + "u".repeat(4001 - base.length), true]]) {
+      const s = setup((method) => (method === AX ? tree(title) : {}));
+      s.w.page = url;
+      await s.bg.share(7, HUB, "projects/a", "K7Q2");
+      const x = await run(s.w, "snapshot");
+      assert.equal(x.result.truncated, cut, [title.length, url.length].join(" "));
+      assert.equal(x.result.title, title.slice(0, 4000));
+      assert.equal(x.result.url, url.slice(0, 4000));
+    }
   });
 });
 
