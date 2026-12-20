@@ -2,7 +2,9 @@
 // bar, the agent's session ending, or the computer going idle ends the share. Story BX2: only on the sites the person
 // allowed for that folder, checked when each command runs and again when it has run, one command at a time. Story BX6:
 // the acts, with the share listening for the main frame's navigations (they clear the refs) and the page's dialogs (no
-// command waits on a blocked page). The wire contract with the native host is in .ade/context/browser-extension.md.
+// command waits on a blocked page). Story BX6a: no command runs late, a dialog open at share is seen, a same-document
+// navigation clears the refs too, and refs count on across a worker restart. The wire contract with the native host is
+// in .ade/context/browser-extension.md.
 import { ACT_COMMANDS } from "./act.js";
 import { checkCdp } from "./cdp-policy.js";
 import { READ_COMMANDS } from "./read.js";
@@ -41,6 +43,13 @@ const CHANGED = "the page changed while the command ran; try again";
 // story BX6: the fixed answers when an act's ref no longer names what the agent saw, or a dialog blocks the page
 const STALE = "that ref is stale; take a new snapshot";
 const DIALOG = "the page shows a dialog; close it in the browser";
+// story BX6a: the hub stops waiting after 35 s (the host after 30 s), so a command that arrived more than 30 s ago is
+// never started, and an act makes no call past that; and a share whose page's main thread does not answer in 2 s is not
+// made, since every call that needs it would wait until the person closes the dialog
+const LATE = "the command waited too long and was not run";
+const LATE_MS = 30000;
+const DIALOG_AT_SHARE = "the page shows a dialog; close it and share again";
+const PROBE_MS = 2000;
 
 function deferred() {
   let resolve;
@@ -67,6 +76,13 @@ function frameUrl(t) {
   return frame && typeof frame === "object" && typeof frame.url === "string" ? frame.url : null;
 }
 
+// the main frame's id, from Page.getFrameTree (story BX6a: a same-document navigation names its frame by id alone)
+function frameIdOf(t) {
+  const tree = t && typeof t === "object" ? t.frameTree : undefined;
+  const frame = tree && typeof tree === "object" ? tree.frame : undefined;
+  return frame && typeof frame === "object" && typeof frame.id === "string" && frame.id.length > 0 ? frame.id : null;
+}
+
 // story BX2: a call's params, copied once as plain data the moment the call is made; what the caller changes later, or
 // a getter gives the second time, never reaches the checks or Chrome
 function plain(params) {
@@ -89,7 +105,11 @@ function cleanEntries(list) {
 
 export function createBackground(chrome, port, opts = {}) {
   const commands = opts.commands || COMMANDS;
-  // { tabId, folder, hub, hubName, code, ready, origin, reads, turn, refs, gen, dialog, opened } or null
+  // story BX6a: a monotonic clock (ms) and the timer for the share's check; the tests pass their own
+  const now = opts.now || (() => performance.now());
+  const setTimer = opts.setTimeout || ((f, ms) => setTimeout(f, ms));
+  const clearTimer = opts.clearTimeout || ((timer) => clearTimeout(timer));
+  // { tabId, folder, hub, hubName, code, ready, origin, reads, turn, refs, gen, mainFrame, dialog, opened } or null
   let shared = null;
   let lastRef = 0;            // refs count on across shares for the worker's life (story BX6): none is handed out twice
   let ended = null;           // why the last share ended (null: never shared)
@@ -127,9 +147,10 @@ export function createBackground(chrome, port, opts = {}) {
     if (!entry || typeof code !== "string" || entry.code !== code) {
       return { ok: false, error: "that code is not the one the agent's session gave" };
     }
-    // gen counts the main frame's navigations; dialog is true while the page shows one, and opened resolves when it does
+    // gen counts the main frame's navigations, and mainFrame is its id from the last frame tree read; dialog is true while
+    // the page shows one, and opened resolves when it does
     const mine = { tabId, folder, hub, hubName: entry.hubName, code, ready: false, origin: null, reads: 0,
-      turn: Promise.resolve(), refs: new Map(), gen: 0, dialog: false, opened: deferred() };
+      turn: Promise.resolve(), refs: new Map(), gen: 0, mainFrame: null, dialog: false, opened: deferred() };
     shared = mine;
     let origin = null;
     try {
@@ -143,6 +164,17 @@ export function createBackground(chrome, port, opts = {}) {
       return { ok: false, error: notAllowed(origin) };
     }
     mine.origin = origin;
+    // story BX6a: the last ref number a worker before this one handed out; a share that can't read it is not made, since
+    // its refs could be ones an agent kept from before the restart
+    try {
+      const kept = await chrome.storage.session.get("lastRef");
+      const n = kept && typeof kept === "object" ? kept.lastRef : undefined;
+      if (Number.isSafeInteger(n) && n > lastRef) lastRef = n;
+    } catch (e) {
+      if (shared !== mine) return { ok: false, error: endedText(ended) };
+      shared = null;
+      return { ok: false, error: "the tab was not shared: the refs could not be read" };
+    }
     try {
       if (shared !== mine) throw new Error(endedText(ended));
       await chrome.debugger.attach({ tabId }, "1.3");
@@ -155,14 +187,22 @@ export function createBackground(chrome, port, opts = {}) {
       return { ok: false, error: endedText(ended) };
     }
     // story BX6: the Page domain's events (navigations, dialogs), through the one door; a tab that won't give them is
-    // not shared, since its refs could not go stale and its dialogs could not be seen
+    // not shared, since its refs could not go stale and its dialogs could not be seen. Story BX6a: then the page's main
+    // thread must answer; a tab whose page doesn't within 2 s is not shared (a dialog is open)
+    let answered;
     try {
-      await cdp("Page.enable", {}, mine);
+      answered = await answersInTime(mine);
     } catch (e) {
       try { Promise.resolve(chrome.debugger.detach({ tabId })).catch(() => {}); } catch (e2) { /* gone */ }
       if (shared !== mine) return { ok: false, error: endedText(ended) };
       shared = null;
       return { ok: false, error: "the tab was not shared: " + String((e && e.message) || e) };
+    }
+    if (shared !== mine) return { ok: false, error: endedText(ended) };   // Stop has detached it
+    if (!answered) {
+      try { Promise.resolve(chrome.debugger.detach({ tabId })).catch(() => {}); } catch (e) { /* gone */ }
+      shared = null;
+      return { ok: false, error: DIALOG_AT_SHARE };
     }
     mine.ready = true;
     ended = null;
@@ -171,6 +211,19 @@ export function createBackground(chrome, port, opts = {}) {
     // the tab may have moved while Chrome connected: read where it is now, so the popup says "Paused" if it must
     try { await pageEntry(mine); } catch (e) { /* the guard reads it again before any command */ }
     return { ok: true };
+  }
+
+  // story BX6a: Page.enable, then one read that needs the page's main thread, the accessibility tree's root (read-only,
+  // in the allowlist, run by the page's renderer on that thread, which a dialog blocks); true once both have answered,
+  // false when 2 s pass first. Either failing fails it. A call Chrome answers late sends nothing more: the share is gone.
+  function answersInTime(owner) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimer(() => resolve(false), PROBE_MS);
+      (async () => {
+        await cdp("Page.enable", {}, owner);
+        await cdp("Accessibility.getFullAXTree", { depth: 1 }, owner);
+      })().then(() => { clearTimer(timer); resolve(true); }, (e) => { clearTimer(timer); reject(e); });
+    });
   }
 
   // detach first, then answer what is pending, then tell the host
@@ -232,7 +285,10 @@ export function createBackground(chrome, port, opts = {}) {
 
   // the origin of the address the main frame has committed
   async function frameOrigin(owner) {
-    return originOf(frameUrl(await cdp("Page.getFrameTree", {}, owner)));
+    const t = await cdp("Page.getFrameTree", {}, owner);
+    const id = frameIdOf(t);
+    if (id !== null) owner.mainFrame = id;
+    return originOf(frameUrl(t));
   }
 
   // one of the guard's reads; a failure while the share still stands means the tab has gone
@@ -285,7 +341,8 @@ export function createBackground(chrome, port, opts = {}) {
   // gives a ref's DOM node, or refuses it as stale; once the main frame has navigated, a command that used a ref makes
   // no more calls (but a navigation) and a snapshot's refs are never kept; a dialog stops every command. An act's own
   // answer is fixed text, so it is not checked against the page at the end: the page may move because of it.
-  async function runCommand(owner, seen, fn, args, act, watch) {
+  // Story BX6a: an act makes no call once `late()` (30 s since the command arrived).
+  async function runCommand(owner, seen, fn, args, act, watch, late) {
     let calls = Promise.resolve();
     let moved = false;    // a navigation was sent: what the guard saw is stale
     let looked = false;   // a read or an act was sent since the page was last checked
@@ -295,6 +352,7 @@ export function createBackground(chrome, port, opts = {}) {
     const gen = owner.gen;
     const still = (method) => {
       if (watch.shown) throw new Error(DIALOG);
+      if (act && late()) throw new Error(LATE);
       if (usedRef && owner.gen !== gen && !NAVIGATIONS.includes(method)) throw new Error(STALE);
     };
     const ctx = Object.freeze({
@@ -356,16 +414,21 @@ export function createBackground(chrome, port, opts = {}) {
 
   // one command at a time in a share: the next is checked only once the one before has answered. One that Stop answered
   // while it waited is refused by the guard before any call, since the share has ended.
-  // Story BX6: while the page shows a dialog, a command is answered at once, with no CDP call.
-  async function run(s, id, msg) {
+  // Story BX6: while the page shows a dialog, a command is answered at once, with no CDP call. Story BX6a: so is one that
+  // arrived (at) more than 30 s ago; and the last ref number a command handed out is written to the session's storage
+  // before it answers (a failed write drops that command's refs and says so).
+  async function run(s, id, msg, at) {
     let reply;
+    const late = () => now() - at > LATE_MS;
+    const made = lastRef;
     try {
+      if (late()) throw new Error(LATE);
       if (s.dialog) throw new Error(DIALOG);
       const watch = watchDialog(s);
       const seen = await watch.until(guard(s));
       const args = msg.args === undefined ? {} : msg.args;
       const act = Object.prototype.hasOwnProperty.call(ACT_COMMANDS, msg.cmd) && commands[msg.cmd] === ACT_COMMANDS[msg.cmd];
-      reply = { id, ok: true, result: await runCommand(s, seen, commands[msg.cmd], args, act, watch) };
+      reply = { id, ok: true, result: await runCommand(s, seen, commands[msg.cmd], args, act, watch, late) };
     } catch (e) {
       if (e instanceof TabGone && pending.get(id) === s) {   // the tab has gone: end the share, then say so plainly
         pending.delete(id);
@@ -373,6 +436,14 @@ export function createBackground(chrome, port, opts = {}) {
         return post({ id, ok: false, error: "tab closed" });
       }
       reply = { id, ok: false, error: String((e && e.message) || e) };
+    }
+    if (lastRef !== made) {
+      try {
+        await chrome.storage.session.set({ lastRef });
+      } catch (e) {
+        s.refs = new Map();
+        reply = { id, ok: false, error: "the refs could not be kept" };
+      }
     }
     if (pending.get(id) !== s) return undefined;   // Stop has answered it already
     pending.delete(id);
@@ -390,8 +461,9 @@ export function createBackground(chrome, port, opts = {}) {
       return post({ id, ok: false, error: "unknown command: " + JSON.stringify(String(msg.cmd).slice(0, 100)) });
     }
     if (pending.has(id)) return post({ id, ok: false, error: "a command with this id is still running" });
+    const at = now();
     pending.set(id, s);
-    const turn = s.turn.then(() => run(s, id, msg));
+    const turn = s.turn.then(() => run(s, id, msg, at));
     s.turn = turn.then(() => {}, () => {});
     return turn;
   }
@@ -443,7 +515,8 @@ export function createBackground(chrome, port, opts = {}) {
     if (shared && source && source.tabId === shared.tabId) stop(reason === "target_closed" ? "tab closed" : "browser", { detached: true });
   });
   // story BX6: the shared tab's events, only heard (never sent). A main-frame navigation clears every ref (a frame that
-  // names no parent counts as the main frame); a dialog stops the commands until the person closes it.
+  // names no parent counts as the main frame); a dialog stops the commands until the person closes it. Story BX6a: so
+  // does a same-document one (history.pushState, a #fragment), unless Chrome names a frame other than the main one.
   chrome.debugger.onEvent.addListener((source, method, params) => {
     const s = shared;
     if (!s || !source || source.tabId !== s.tabId) return;
@@ -451,6 +524,10 @@ export function createBackground(chrome, port, opts = {}) {
     if (method === "Page.frameNavigated") {
       const frame = p.frame && typeof p.frame === "object" ? p.frame : {};
       if (typeof frame.parentId === "string" && frame.parentId.length > 0) return;
+      s.refs = new Map();
+      s.gen += 1;
+    } else if (method === "Page.navigatedWithinDocument") {
+      if (typeof p.frameId === "string" && p.frameId.length > 0 && s.mainFrame !== null && p.frameId !== s.mainFrame) return;
       s.refs = new Map();
       s.gen += 1;
     } else if (method === "Page.javascriptDialogOpening") {

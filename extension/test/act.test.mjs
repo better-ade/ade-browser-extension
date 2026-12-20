@@ -48,9 +48,9 @@ function chrome(method, params) {
   return {};
 }
 // the extension as it ships (its own command table); `sent` holds each of a command's own calls with its params
-function setup(answer = chrome) {
+function setup(answer = chrome, { session } = {}) {
   const sent = [];
-  const w = world({ send: (method, params) => { sent.push([method, params]); return answer(method, params, w); } });
+  const w = world({ session, send: (method, params) => { sent.push([method, params]); return answer(method, params, w); } });
   const bg = createBackground(w.chrome, w.port, { navigator: CHROME_NAV });
   w.host(WAITING);
   return { w, bg, sent };
@@ -79,8 +79,8 @@ async function snap(w) {
   return refsOf(r.result.outline);
 }
 // a shared tab and its first snapshot's refs
-async function shared(answer) {
-  const s = setup(answer);
+async function shared(answer, opts) {
+  const s = setup(answer, opts);
   assert.equal((await s.bg.share(7, HUB, "projects/a", "K7Q2")).ok, true);
   s.ref = await snap(s.w);
   return s;
@@ -602,5 +602,365 @@ test("unclickable_and_dialog_refused", async (t) => {
     assert.equal(mouse.length, 1, "only mouseMoved: the gate refuses the press once the dialog is seen");
     assert.equal(w.inflight.length, 0);
     assert.equal(answers(w, id).length, 1);
+  });
+});
+
+// story BX6a: acts fail safe. Never late, a mouse door, a dialog seen at share, same-document navigations, refs across a
+// worker restart, and fixed functions run on an item only.
+const LATE = "the command waited too long and was not run";
+const DIALOG_AT_SHARE = "the page shows a dialog; close it and share again";
+const RAW = Object.freeze({ raw: (ctx, a) => ctx.cdp(a.method, a.params) });
+// the extension with a clock the test moves (clock.ms) and timers the test fires (timers); `held` keeps a command's
+// calls in flight (w.inflight) until the test answers them
+function clocked({ held = false, answer = chrome, commands } = {}) {
+  const sent = [];
+  const clock = { ms: 5000 };
+  const timers = [];
+  const w = world({ send: held ? null : (method, params) => { sent.push([method, params]); return answer(method, params, w); } });
+  const bg = createBackground(w.chrome, w.port, { navigator: CHROME_NAV, commands, now: () => clock.ms,
+    setTimeout: (f, ms) => { const timer = { f, ms, cleared: false }; timers.push(timer); return timer; },
+    clearTimeout: (timer) => { if (timer) timer.cleared = true; } });
+  w.host(WAITING);
+  return { w, bg, sent, clock, timers };
+}
+// a held, clocked share and its first snapshot's refs
+const CLICK_ANSWERS = [{}, BOX, {}, {}, {}];   // scroll into view, the box, move, press, release
+const SHOT = Object.freeze({ data: "iVBORw0KGgo=" });
+async function heldClocked() {
+  const s = clocked({ held: true });
+  assert.equal((await s.bg.share(7, HUB, "projects/a", "K7Q2")).ok, true);
+  const id = send(s.w, "snapshot");
+  await settle();
+  s.w.inflight.shift().resolve(page());
+  await settle();
+  s.ref = refsOf(answers(s.w, id)[0].result.outline);
+  return s;
+}
+
+test("late_command_not_run", async (t) => {
+  await t.test("a click queued behind a call held for 31 s is never sent, and its answer says it waited too long", async () => {
+    const { w, clock, ref } = await heldClocked();
+    const first = send(w, "screenshot");
+    await settle();
+    const held = w.inflight.shift();
+    assert.equal(held.method, "Page.captureScreenshot");
+    const click = send(w, "click", { ref: ref["Sign in"] });
+    await settle();
+    clock.ms += 31000;
+    const mark = w.calls("sendCommand").length;
+    held.resolve(SHOT);
+    await settle(20);
+    assert.equal(answers(w, first)[0].ok, true, "the held screenshot answers as before");
+    assert.deepEqual(answers(w, click), [{ id: click, ok: false, error: LATE }]);
+    assert.deepEqual(since(w, mark), [H, F], "only the screenshot's own check after its read: not even the click's guard reads");
+    assert.equal(w.inflight.length, 0);
+  });
+  await t.test("30 s is not too long: a click queued that long still runs", async () => {
+    const { w, clock, ref } = await heldClocked();
+    const first = send(w, "screenshot");
+    await settle();
+    const held = w.inflight.shift();
+    const click = send(w, "click", { ref: ref["Sign in"] });
+    await settle();
+    clock.ms += 30000;
+    held.resolve(SHOT);
+    await settle();
+    assert.equal(answers(w, first)[0].ok, true);
+    for (const a of CLICK_ANSWERS) { w.inflight.shift().resolve(a); await settle(20); }
+    assert.deepEqual(answers(w, click), [{ id: click, ok: true, result: "clicked" }]);
+  });
+  await t.test("a read that waited too long is not run either", async () => {
+    const { w, clock, ref } = await heldClocked();
+    const click = send(w, "click", { ref: ref["Sign in"] });
+    await settle();
+    const scroll = w.inflight.shift();
+    const late = send(w, "snapshot");
+    await settle();
+    clock.ms += 31000;
+    scroll.resolve({});
+    await settle(20);
+    assert.deepEqual(answers(w, click), [{ id: click, ok: false, error: LATE }]);
+    assert.deepEqual(answers(w, late), [{ id: late, ok: false, error: LATE }]);
+    assert.equal(w.calls("sendCommand").filter((c) => c[2] === AX && c[3] !== "share").length, 1, "only the first snapshot's read");
+  });
+  await t.test("between an act's calls: a box answered 31 s after the click arrived, and no mouse event", async () => {
+    const { w, clock, ref } = await heldClocked();
+    const click = send(w, "click", { ref: ref["Sign in"] });
+    await settle();
+    w.inflight.shift().resolve({});
+    await settle();
+    const box = w.inflight.shift();
+    assert.equal(box.method, "DOM.getBoxModel");
+    clock.ms += 31000;
+    box.resolve(BOX);
+    await settle(20);
+    assert.deepEqual(answers(w, click), [{ id: click, ok: false, error: LATE }]);
+    assert.deepEqual(w.calls("sendCommand").filter((c) => c[2] === MOUSE), []);
+  });
+  await t.test("the guard's own reads held past 30 s: the act's first call is not sent", async () => {
+    const { w, clock, ref } = await heldClocked();
+    w.holdHistory = true;
+    const click = send(w, "click", { ref: ref["Sign in"] });
+    await settle();
+    const read = w.inflight.shift();
+    assert.equal(read.method, H);
+    w.holdHistory = false;
+    clock.ms += 31000;
+    read.resolve({ currentIndex: 1, entries: [
+      { id: 1, url: w.earlier, title: "", transitionType: "typed" },
+      { id: w.entryId, url: w.page, title: "a page", transitionType: "link" },
+    ] });
+    await settle(20);
+    assert.deepEqual(answers(w, click), [{ id: click, ok: false, error: LATE }]);
+    assert.deepEqual(w.commandCalls().filter((c) => c[2] !== AX), [], "no call of the act's own");
+  });
+  await t.test("the share goes on: the next act runs", async () => {
+    const { w, clock, ref } = await heldClocked();
+    send(w, "screenshot");
+    await settle();
+    const held = w.inflight.shift();
+    const late = send(w, "click", { ref: ref["Sign in"] });
+    await settle();
+    clock.ms += 31000;
+    held.resolve(SHOT);
+    await settle(20);
+    assert.equal(answers(w, late)[0].error, LATE);
+    const next = send(w, "click", { ref: ref["Sign in"] });
+    await settle();
+    for (const a of CLICK_ANSWERS) { w.inflight.shift().resolve(a); await settle(20); }
+    assert.deepEqual(answers(w, next), [{ id: next, ok: true, result: "clicked" }]);
+  });
+});
+
+test("mouse_door_only_left_clicks", async (t) => {
+  const PRESS = { type: "mousePressed", x: 60, y: 40, button: "left", buttons: 1, clickCount: 1 };
+  const bad = [{ ...PRESS, modifiers: 4 }, { ...PRESS, modifiers: 1 }, { ...PRESS, modifiers: 2 }, { ...PRESS, modifiers: 8 },
+    { ...PRESS, modifiers: "0" }, { ...PRESS, modifiers: null }, { ...PRESS, button: "middle", buttons: 4 }, { ...PRESS, button: "right" },
+    { ...PRESS, button: "back" }, { ...PRESS, button: "forward" }, { ...PRESS, button: undefined }, { type: "mousePressed", x: 1, y: 1 },
+    { type: "mouseWheel", x: 60, y: 40, button: "none", deltaX: 0, deltaY: 500 }, { ...PRESS, type: "mouseWheel" },
+    { ...PRESS, type: undefined }, { ...PRESS, type: "MousePressed" }, { type: "mouseMoved", x: 60, y: 40, button: "none", modifiers: 4 }];
+  await t.test("modifiers, any button but none or left, and any type but move, press or release: refused at the door", () => {
+    for (const p of bad) assert.throws(() => checkCdp(MOUSE, p), /^Error: not allowed: Input\.dispatchMouseEvent/, JSON.stringify(p));
+    for (const p of [undefined, null, {}, "mousePressed"]) assert.throws(() => checkCdp(MOUSE, p), /^Error: not allowed/, JSON.stringify(p));
+  });
+  await t.test("act.js's own three events pass, and so does modifiers 0", async () => {
+    const { w, sent, ref } = await shared();
+    const at = sent.length;
+    assert.equal((await run(w, "click", { ref: ref["Sign in"] })).result, "clicked");
+    const own = sent.slice(at).filter(([m]) => m === MOUSE).map(([, p]) => p);
+    assert.deepEqual(own.map((p) => p.type), ["mouseMoved", "mousePressed", "mouseReleased"]);
+    for (const p of own.concat({ ...PRESS, modifiers: 0 })) assert.doesNotThrow(() => checkCdp(MOUSE, p), JSON.stringify(p));
+  });
+  await t.test("end to end: such an event never reaches Chrome", async () => {
+    const w = world({ send: () => ({}) });
+    const bg = createBackground(w.chrome, w.port, { navigator: CHROME_NAV, commands: RAW });
+    w.host(WAITING);
+    assert.equal((await bg.share(7, HUB, "projects/a", "K7Q2")).ok, true);
+    for (const p of bad) {
+      const r = await run(w, "raw", { method: MOUSE, params: p });
+      assert.match(r.error, /^not allowed: Input\.dispatchMouseEvent/, JSON.stringify(p));
+    }
+    assert.deepEqual(w.commandCalls(), []);
+  });
+});
+
+test("dialog_at_share_refused", async (t) => {
+  await t.test("a page whose main-thread call gets no answer in 2 s is not shared, and the answer names the dialog", async () => {
+    const { w, bg, timers } = clocked();
+    w.dialogAtShare = true;
+    const sharing = bg.share(7, HUB, "projects/a", "K7Q2");
+    await settle(20);
+    const waits = timers.filter((x) => !x.cleared);
+    assert.deepEqual(waits.map((x) => x.ms), [2000]);
+    waits[0].f();
+    assert.deepEqual(await sharing, { ok: false, error: DIALOG_AT_SHARE });
+    assert.deepEqual(w.calls("detach"), [["detach", 7]]);
+    assert.equal(bg.state().shared, null);
+    assert.deepEqual(w.sent("shared"), []);
+    assert.notEqual(w.badge, "ADE");
+    assert.deepEqual(await run(w, "snapshot"), { id: nextId, ok: false, error: "no tab is shared" });
+    // the person closes the dialog and shares again
+    w.dialogAtShare = false;
+    assert.deepEqual(await bg.share(7, HUB, "projects/a", "K7Q2"), { ok: true });
+  });
+  await t.test("the check is one read through the door that needs the page's main thread, after Page.enable and before the tab is ready", async () => {
+    const { w, bg, timers } = clocked();
+    assert.deepEqual(await bg.share(7, HUB, "projects/a", "K7Q2"), { ok: true });
+    const order = w.log.map((e) => (e[0] === "post" ? "post:" + e[1].type : e[0] === "sendCommand" ? e[2] : e[0]));
+    assert.ok(order.indexOf("Page.enable") < order.indexOf(AX), order.join(" "));
+    assert.ok(order.indexOf(AX) < order.indexOf("post:shared"), order.join(" "));
+    assert.deepEqual(w.calls("sendCommand").filter((c) => c[2] === AX), [["sendCommand", 7, AX, "share"]]);
+    assert.deepEqual(w.probes, [{ depth: 1 }]);
+    assert.ok(ALLOWED.includes(AX));
+    assert.deepEqual(timers.map((x) => [x.ms, x.cleared]), [[2000, true]], "an answer in time clears the wait");
+  });
+  await t.test("a Page.enable that gets no answer in 2 s is not shared either, and its late answer sends nothing more", async () => {
+    const { w, bg, timers } = clocked();
+    w.holdEnable = true;
+    const sharing = bg.share(7, HUB, "projects/a", "K7Q2");
+    await settle(20);
+    const waits = timers.filter((x) => !x.cleared);
+    assert.deepEqual(waits.map((x) => x.ms), [2000]);
+    waits[0].f();
+    assert.deepEqual(await sharing, { ok: false, error: DIALOG_AT_SHARE });
+    assert.deepEqual(w.calls("detach"), [["detach", 7]]);
+    w.heldEnable();
+    await settle(20);
+    assert.deepEqual(w.calls("sendCommand").filter((c) => c[2] === AX), [], "no read once the share was refused");
+    assert.equal(bg.state().shared, null);
+  });
+  await t.test("a check that fails: not shared", async () => {
+    const { w, bg } = clocked();
+    w.probeError = "Accessibility is off";
+    assert.deepEqual(await bg.share(7, HUB, "projects/a", "K7Q2"), { ok: false, error: "the tab was not shared: Accessibility is off" });
+    assert.deepEqual(w.calls("detach"), [["detach", 7]]);
+    assert.equal(bg.state().shared, null);
+  });
+  await t.test("Stop while the check waits: the share ended", async () => {
+    const { w, bg, timers } = clocked();
+    w.dialogAtShare = true;
+    const sharing = bg.share(7, HUB, "projects/a", "K7Q2");
+    await settle(20);
+    await bg.stop("person");
+    timers.filter((x) => !x.cleared).forEach((x) => x.f());
+    assert.deepEqual(await sharing, { ok: false, error: "stopped by the person" });
+    assert.equal(bg.state().shared, null);
+    assert.deepEqual(w.sent("shared"), []);
+  });
+});
+
+test("same_document_navigation_clears_refs", async (t) => {
+  const WITHIN = Object.freeze({ frameId: "MAIN", url: "https://example.test/page#next", navigationType: "historyApi" });
+  await t.test("a main-frame Page.navigatedWithinDocument: every earlier ref is stale and sends no event", async () => {
+    const { w, ref } = await shared();
+    w.cdpEvent("Page.navigatedWithinDocument", WITHIN);
+    const mark = w.commandCalls().length;
+    for (const [cmd, args] of [["click", { ref: ref["Sign in"] }], ["type", { ref: ref.Email, text: "x" }], ["select_option", { ref: ref.Country, values: ["ph"] }]]) {
+      assert.deepEqual(await run(w, cmd, args), { id: nextId, ok: false, error: STALE }, cmd);
+    }
+    assert.deepEqual(w.commandCalls().slice(mark), []);
+    const fresh = await snap(w);
+    assert.equal((await run(w, "click", { ref: fresh["Sign in"] })).result, "clicked", "a new snapshot's refs work");
+  });
+  await t.test("a child frame's, or another tab's, does not clear them", async () => {
+    const { w, ref } = await shared();
+    w.cdpEvent("Page.navigatedWithinDocument", { ...WITHIN, frameId: "CHILD" });
+    w.cdpEvent("Page.navigatedWithinDocument", WITHIN, 8);
+    assert.equal((await run(w, "click", { ref: ref["Sign in"] })).result, "clicked");
+    assert.equal((await run(w, "type", { ref: ref.Email, text: "x" })).result, "typed");
+  });
+  await t.test("the main frame is the one Chrome names, after it changes too", async () => {
+    const { w } = await shared();
+    w.frameId = "MAIN2";
+    w.cdpEvent("Page.frameNavigated", { frame: { ...MAIN_NAV.frame, id: "MAIN2" }, type: "Navigation" });
+    const fresh = await snap(w);
+    w.cdpEvent("Page.navigatedWithinDocument", { ...WITHIN, frameId: "MAIN" });
+    assert.equal((await run(w, "click", { ref: fresh["Sign in"] })).result, "clicked", "the old main frame's id is not the main frame now");
+    w.cdpEvent("Page.navigatedWithinDocument", { ...WITHIN, frameId: "MAIN2" });
+    assert.equal((await run(w, "click", { ref: fresh["Sign in"] })).error, STALE);
+  });
+  await t.test("one that names no frame clears them too", async () => {
+    for (const params of [{}, undefined, { frameId: 5 }, { frameId: "" }, { url: "https://example.test/x" }]) {
+      const { w, ref } = await shared();
+      w.cdpEvent("Page.navigatedWithinDocument", params);
+      assert.equal((await run(w, "click", { ref: ref["Sign in"] })).error, STALE, JSON.stringify(params));
+    }
+  });
+  await t.test("while a click runs: no mouse event", async () => {
+    const answer = (m, p, wd) => { if (m === "DOM.getBoxModel") wd.cdpEvent("Page.navigatedWithinDocument", WITHIN); return chrome(m, p, wd); };
+    const { w, sent, ref } = await shared(answer);
+    const at = sent.length;
+    assert.deepEqual(await run(w, "click", { ref: ref["Sign in"] }), { id: nextId, ok: false, error: STALE });
+    assert.deepEqual(methods(sent, at), ["DOM.scrollIntoViewIfNeeded", "DOM.getBoxModel"]);
+  });
+});
+
+test("refs_go_on_after_restart", async (t) => {
+  await t.test("refs e1 to e4, a worker restart, a new share: the next snapshot starts at e5 and e1 is stale", async () => {
+    const session = new Map();
+    const before = await shared(chrome, { session });
+    assert.deepEqual(before.ref, { "Sign in": "e1", Email: "e2", Country: "e3", Password: "e4" });
+    assert.equal(session.get("lastRef"), 4);
+    // the service worker restarts: a new extension, the same session storage
+    const after = setup(chrome, { session });
+    assert.equal((await after.bg.share(7, HUB, "projects/a", "K7Q2")).ok, true);
+    const mark = after.w.commandCalls().length;
+    assert.equal((await run(after.w, "click", { ref: "e1" })).error, STALE, "before a snapshot");
+    assert.deepEqual(after.w.calls("session.set"), [], "the kept number is known: nothing to write again");
+    const fresh = await snap(after.w);
+    assert.deepEqual(fresh, { "Sign in": "e5", Email: "e6", Country: "e7", Password: "e8" });
+    for (const r of ["e1", "e2", "e3", "e4"]) assert.equal((await run(after.w, "click", { ref: r })).error, STALE, r);
+    assert.deepEqual(after.w.commandCalls().slice(mark).filter((c) => c[2] !== AX), [], "a ref from before the restart sends no event");
+    assert.equal((await run(after.w, "click", { ref: "e5" })).result, "clicked");
+    assert.equal(session.get("lastRef"), 8);
+  });
+  await t.test("the number is kept before the snapshot answers", async () => {
+    const { w, bg } = setup();
+    assert.equal((await bg.share(7, HUB, "projects/a", "K7Q2")).ok, true);
+    const id = send(w, "snapshot");
+    await settle(20);
+    const kept = w.log.findIndex((e) => e[0] === "session.set" && e[1].lastRef === 4);
+    const answered = w.log.findIndex((e) => e[0] === "post" && e[1].id === id);
+    assert.ok(kept >= 0 && answered > kept, JSON.stringify(w.log.slice(-6)));
+    const writes = w.calls("session.set").length;
+    assert.equal((await run(w, "click", { ref: "e1" })).result, "clicked");
+    assert.equal(w.calls("session.set").length, writes, "a command that makes no refs writes nothing");
+  });
+  await t.test("a share whose kept number can't be read is not shared, and nothing attaches", async () => {
+    const { w, bg } = setup();
+    w.sessionGetError = "storage is off";
+    assert.deepEqual(await bg.share(7, HUB, "projects/a", "K7Q2"), { ok: false, error: "the tab was not shared: the refs could not be read" });
+    assert.deepEqual(w.calls("attach"), []);
+    assert.equal(bg.state().shared, null);
+    w.sessionGetError = null;
+    assert.equal((await bg.share(7, HUB, "projects/a", "K7Q2")).ok, true, "and the next share works");
+  });
+  await t.test("a snapshot whose refs can't be kept answers so, and its refs name nothing", async () => {
+    const { w, bg } = setup();
+    assert.equal((await bg.share(7, HUB, "projects/a", "K7Q2")).ok, true);
+    w.sessionSetError = "quota";
+    assert.deepEqual(await run(w, "snapshot"), { id: nextId, ok: false, error: "the refs could not be kept" });
+    assert.deepEqual(await run(w, "press_key", { key: "Tab" }), { id: nextId, ok: true, result: "pressed" },
+      "a command that hands out no refs answers what it did, never the write's failure");
+    w.sessionSetError = null;
+    const mark = w.commandCalls().length;
+    assert.equal((await run(w, "click", { ref: "e1" })).error, STALE);
+    assert.deepEqual(w.commandCalls().slice(mark), []);
+    assert.deepEqual(Object.values(await snap(w)), ["e5", "e6", "e7", "e8"], "and no number is handed out twice");
+  });
+  await t.test("a kept number that is not a whole number is ignored", async () => {
+    for (const bad of ["9", -3, 1.5, null, [9], 2 ** 60]) {
+      const session = new Map([["lastRef", bad]]);
+      const { ref } = await shared(chrome, { session });
+      assert.equal(ref["Sign in"], "e1", JSON.stringify(bad));
+    }
+  });
+});
+
+test("fixed_function_needs_an_item", async (t) => {
+  await t.test("without an objectId, or with an executionContextId, a fixed function is refused", () => {
+    for (const fd of Object.values(FIXED_FUNCTIONS)) {
+      for (const p of [{}, { objectId: "" }, { objectId: 5 }, { objectId: null }, { objectId: ["1"] }, { executionContextId: 1 },
+        { objectId: "1", executionContextId: 1 }, { objectId: "1", executionContextId: 0 }, { uniqueContextId: "u1" },
+        { objectId: "1", uniqueContextId: "u1" }]) {
+        assert.throws(() => checkCdp("Runtime.callFunctionOn", { functionDeclaration: fd, ...p }), /^Error: not allowed/, JSON.stringify(p));
+      }
+      assert.doesNotThrow(() => checkCdp("Runtime.callFunctionOn", { functionDeclaration: fd, objectId: "1", returnByValue: true }));
+    }
+  });
+  await t.test("end to end: such a call never reaches Chrome, and act.js's own calls still run", async () => {
+    const w = world({ send: () => ({}) });
+    const bg = createBackground(w.chrome, w.port, { navigator: CHROME_NAV, commands: RAW });
+    w.host(WAITING);
+    assert.equal((await bg.share(7, HUB, "projects/a", "K7Q2")).ok, true);
+    for (const params of [{ functionDeclaration: FIXED_FUNCTIONS.isPassword, executionContextId: 1 },
+      { functionDeclaration: FIXED_FUNCTIONS.selectOption, arguments: [{ value: ["x"] }] }]) {
+      const r = await run(w, "raw", { method: "Runtime.callFunctionOn", params });
+      assert.match(r.error, /^not allowed: Runtime\.callFunctionOn/, JSON.stringify(params));
+    }
+    assert.deepEqual(w.commandCalls(), []);
+    const { w: w2, ref } = await shared();
+    assert.equal((await run(w2, "type", { ref: ref.Email, text: "x" })).result, "typed");
+    assert.equal((await run(w2, "select_option", { ref: ref.Country, values: ["ph"] })).result, "selected");
   });
 });

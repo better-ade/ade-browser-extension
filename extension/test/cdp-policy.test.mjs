@@ -28,9 +28,11 @@ test("cdp_policy_allowlist", async (t) => {
     assert.ok(Object.isFrozen(FIXED_FUNCTIONS));
     assert.throws(() => { ALLOWED.push("Runtime.evaluate"); }, TypeError);
     assert.throws(() => { FIXED_FUNCTIONS.mine = "function () {}"; }, TypeError);
-    // Page.navigate needs an http or https url (story BX2, navigate_target_checked)
+    // Page.navigate needs an http or https url (story BX2, navigate_target_checked); a mouse event a plain left click's
+    // part (story BX6a, mouse_door_only_left_clicks)
+    const valid = { "Page.navigate": { url: "https://example.test/" }, "Input.dispatchMouseEvent": { type: "mouseMoved", x: 1, y: 1, button: "none" } };
     for (const m of LIST.filter((m) => m !== "Runtime.callFunctionOn")) {
-      assert.doesNotThrow(() => checkCdp(m, m === "Page.navigate" ? { url: "https://example.test/" } : {}), m);
+      assert.doesNotThrow(() => checkCdp(m, valid[m] || {}), m);
     }
   });
   await t.test("everything else is refused", () => {
