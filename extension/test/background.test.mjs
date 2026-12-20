@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { IDLE_SECONDS, createBackground } from "../background.js";
 import { CHROME_NAV, HUB, WAITING, settle, world } from "./fakes.mjs";
 
-// a command table for the tests only: BX1 ships no commands (BX5 and BX6 add them). Its one CDP call stays in flight
+// a command table for the tests only (BX5 ships the reads, test/read.test.mjs; BX6 the acts). Its one CDP call stays in flight
 // until the test answers it; the guard's reads before and after it (story BX2) the fake answers at once.
 const TEST_COMMANDS = Object.freeze({ probe: (ctx) => ctx.cdp("Page.enable", {}) });
 
