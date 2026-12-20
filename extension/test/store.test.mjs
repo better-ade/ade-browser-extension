@@ -23,7 +23,7 @@ const PKCS8_RSA = "kiG9w0BAQEFAA" + "SC";
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
 
 // the files the extension runs, in the zip's fixed order: a new file is a reviewed change to this list
-const SHIPS = ["background.js", "cdp-policy.js", "icons/icon128.png", "icons/icon16.png", "icons/icon48.png",
+const SHIPS = ["act.js", "background.js", "cdp-policy.js", "icons/icon128.png", "icons/icon16.png", "icons/icon48.png",
   "manifest.json", "popup.html", "popup.js", "read.js", "sites.js"];
 
 // git here, and bin/pack under test, read no one's own git config: a global ignore list, hook or signing setting

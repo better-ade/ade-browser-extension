@@ -1,14 +1,17 @@
 // ADE Browser's service worker (story BX1): the person shares one tab from the popup; Stop, a closed tab, Chrome's own
 // bar, the agent's session ending, or the computer going idle ends the share. Story BX2: only on the sites the person
-// allowed for that folder, checked when each command runs and again when it has run, one command at a time. The wire
-// contract with the native host is in .ade/context/browser-extension.md.
+// allowed for that folder, checked when each command runs and again when it has run, one command at a time. Story BX6:
+// the acts, with the share listening for the main frame's navigations (they clear the refs) and the page's dialogs (no
+// command waits on a blocked page). The wire contract with the native host is in .ade/context/browser-extension.md.
+import { ACT_COMMANDS } from "./act.js";
 import { checkCdp } from "./cdp-policy.js";
 import { READ_COMMANDS } from "./read.js";
 import { createSites, originOf } from "./sites.js";
 
 export const HOST = "dev.ade.browser";
 export const IDLE_SECONDS = 300;
-const COMMANDS = READ_COMMANDS;   // the commands the agent may name: BX5 the reads (snapshot, screenshot); BX6 adds the acts
+// the commands the agent may name: BX5 the reads (snapshot, screenshot); BX6 the acts
+const COMMANDS = Object.freeze({ ...READ_COMMANDS, ...ACT_COMMANDS });
 
 // "brave" for Brave, "chrome" for Chrome and Chromium
 export function browserOf(nav) {
@@ -35,6 +38,15 @@ function notAllowed(origin) {
 // story BX2: a command's own navigations move the page by design, so their answer is never refused for that
 const NAVIGATIONS = Object.freeze(["Page.navigate", "Page.navigateToHistoryEntry"]);
 const CHANGED = "the page changed while the command ran; try again";
+// story BX6: the fixed answers when an act's ref no longer names what the agent saw, or a dialog blocks the page
+const STALE = "that ref is stale; take a new snapshot";
+const DIALOG = "the page shows a dialog; close it in the browser";
+
+function deferred() {
+  let resolve;
+  const promise = new Promise((r) => { resolve = r; });
+  return { promise, resolve };
+}
 
 function entriesOf(h) { return h && typeof h === "object" && Array.isArray(h.entries) ? h.entries : []; }
 
@@ -77,7 +89,9 @@ function cleanEntries(list) {
 
 export function createBackground(chrome, port, opts = {}) {
   const commands = opts.commands || COMMANDS;
-  let shared = null;          // { tabId, folder, hub, hubName, code, ready, origin, reads, turn, refs, lastRef } or null
+  // { tabId, folder, hub, hubName, code, ready, origin, reads, turn, refs, gen, dialog, opened } or null
+  let shared = null;
+  let lastRef = 0;            // refs count on across shares for the worker's life (story BX6): none is handed out twice
   let ended = null;           // why the last share ended (null: never shared)
   let waiting = [];           // [{ folder, hub, hubName, code }] from the host
   const pending = new Map();  // command id -> the share it runs in
@@ -113,8 +127,9 @@ export function createBackground(chrome, port, opts = {}) {
     if (!entry || typeof code !== "string" || entry.code !== code) {
       return { ok: false, error: "that code is not the one the agent's session gave" };
     }
+    // gen counts the main frame's navigations; dialog is true while the page shows one, and opened resolves when it does
     const mine = { tabId, folder, hub, hubName: entry.hubName, code, ready: false, origin: null, reads: 0,
-      turn: Promise.resolve(), refs: new Map(), lastRef: 0 };
+      turn: Promise.resolve(), refs: new Map(), gen: 0, dialog: false, opened: deferred() };
     shared = mine;
     let origin = null;
     try {
@@ -138,6 +153,16 @@ export function createBackground(chrome, port, opts = {}) {
     if (shared !== mine) {   // the share ended while Chrome was connecting
       try { Promise.resolve(chrome.debugger.detach({ tabId })).catch(() => {}); } catch (e) { /* gone */ }
       return { ok: false, error: endedText(ended) };
+    }
+    // story BX6: the Page domain's events (navigations, dialogs), through the one door; a tab that won't give them is
+    // not shared, since its refs could not go stale and its dialogs could not be seen
+    try {
+      await cdp("Page.enable", {}, mine);
+    } catch (e) {
+      try { Promise.resolve(chrome.debugger.detach({ tabId })).catch(() => {}); } catch (e2) { /* gone */ }
+      if (shared !== mine) return { ok: false, error: endedText(ended) };
+      shared = null;
+      return { ok: false, error: "the tab was not shared: " + String((e && e.message) || e) };
     }
     mine.ready = true;
     ended = null;
@@ -242,37 +267,71 @@ export function createBackground(chrome, port, opts = {}) {
     if ((await look(owner, frameOrigin)) !== seen.frame) throw new Error(CHANGED);
   }
 
+  // story BX6: a dialog the page opens while a command runs answers that command at once (watch.until), since Chrome
+  // holds a call to a blocked page until the person closes it
+  function watchDialog(owner) {
+    let shown = false;
+    const opened = owner.opened.promise.then(() => { shown = true; throw new Error(DIALOG); });
+    opened.catch(() => {});
+    return { get shown() { return shown || owner.dialog; }, until: (p) => Promise.race([p, opened]) };
+  }
+
   // a command's own CDP calls run one after another. After a read or an act, the page must still be the one seen before
-  // the next call and at the end; after a navigation, the next call is checked against the page it landed on. Once the
-  // command has finished, it can make no more calls. Story BX5: `url` is the address the guard last checked (from the
-  // history, never the frame tree); `refs()` starts the share's fresh set of refs (e<n>, counting on from the last
-  // snapshot's, so an old ref is never reused), each kept with its DOM node for the acts (BX6).
-  async function runCommand(owner, seen, fn, args) {
+  // the next call and, for a read, at the end; after a navigation, the next call is checked against the page it landed
+  // on. Once the command has finished, it can make no more calls. Story BX5: `url` is the address the guard last checked
+  // (from the history, never the frame tree); `refs()` starts the share's fresh set of refs (e<n>, counting on from the
+  // last snapshot's, in this share or an earlier one, so an old ref is never reused), each kept with its DOM node for
+  // the acts. Story BX6: `node(ref)`
+  // gives a ref's DOM node, or refuses it as stale; once the main frame has navigated, a command that used a ref makes
+  // no more calls (but a navigation) and a snapshot's refs are never kept; a dialog stops every command. An act's own
+  // answer is fixed text, so it is not checked against the page at the end: the page may move because of it.
+  async function runCommand(owner, seen, fn, args, act, watch) {
     let calls = Promise.resolve();
     let moved = false;    // a navigation was sent: what the guard saw is stale
     let looked = false;   // a read or an act was sent since the page was last checked
     let closed = false;
+    let usedRef = false;  // the command named a ref
+    let refused = null;   // why a call was refused before it was sent: this, not what the command made of it, is the answer
+    const gen = owner.gen;
+    const still = (method) => {
+      if (watch.shown) throw new Error(DIALOG);
+      if (usedRef && owner.gen !== gen && !NAVIGATIONS.includes(method)) throw new Error(STALE);
+    };
     const ctx = Object.freeze({
       cdp: (method, raw) => {
         if (closed) return Promise.reject(new Error("the command has finished"));
         const before = calls;
         const call = cdp(method, raw, owner, async () => {
           await before;
-          if (moved) { seen = await guard(owner); moved = false; }
-          else if (looked) { await samePage(owner, seen); looked = false; }
+          try {
+            still(method);
+            if (moved) { seen = await guard(owner); moved = false; }
+            else if (looked) { await samePage(owner, seen); looked = false; }
+            still(method);
+          } catch (e) {
+            if (refused === null) refused = e;
+            throw e;
+          }
           if (NAVIGATIONS.includes(method)) moved = true; else looked = true;
         });
         calls = before.then(() => call).then(() => {}, () => {});   // a call refused at once still waits its turn
-        return call;
+        return watch.until(call);
       },
       get url() { return seen.url; },
+      node: (ref) => {
+        if (closed) throw new Error("the command has finished");
+        usedRef = true;
+        const node = typeof ref === "string" && owner.gen === gen ? owner.refs.get(ref) : undefined;
+        if (!Number.isInteger(node)) throw new Error(STALE);
+        return node;
+      },
       refs: () => {
         if (closed) throw new Error("the command has finished");
         const map = new Map();
-        owner.refs = map;
+        if (owner.gen === gen) owner.refs = map;
         return (backendNodeId) => {
           if (closed) throw new Error("the command has finished");
-          const ref = "e" + (++owner.lastRef);
+          const ref = "e" + (++lastRef);
           map.set(ref, backendNodeId);
           return ref;
         };
@@ -286,21 +345,27 @@ export function createBackground(chrome, port, opts = {}) {
       error = e;
     } finally {
       closed = true;
-      await calls;
+      await watch.until(calls).catch(() => {});
     }
-    if (looked) await samePage(owner, seen);   // an error after a read is checked like an answer
+    if (watch.shown) throw new Error(DIALOG);
+    if (refused !== null) throw refused;
+    if (looked && !act) await watch.until(samePage(owner, seen));   // an error after a read is checked like an answer
     if (failed) throw error;
     return result;
   }
 
   // one command at a time in a share: the next is checked only once the one before has answered. One that Stop answered
   // while it waited is refused by the guard before any call, since the share has ended.
+  // Story BX6: while the page shows a dialog, a command is answered at once, with no CDP call.
   async function run(s, id, msg) {
     let reply;
     try {
-      const seen = await guard(s);
+      if (s.dialog) throw new Error(DIALOG);
+      const watch = watchDialog(s);
+      const seen = await watch.until(guard(s));
       const args = msg.args === undefined ? {} : msg.args;
-      reply = { id, ok: true, result: await runCommand(s, seen, commands[msg.cmd], args) };
+      const act = Object.prototype.hasOwnProperty.call(ACT_COMMANDS, msg.cmd) && commands[msg.cmd] === ACT_COMMANDS[msg.cmd];
+      reply = { id, ok: true, result: await runCommand(s, seen, commands[msg.cmd], args, act, watch) };
     } catch (e) {
       if (e instanceof TabGone && pending.get(id) === s) {   // the tab has gone: end the share, then say so plainly
         pending.delete(id);
@@ -376,6 +441,25 @@ export function createBackground(chrome, port, opts = {}) {
   });
   chrome.debugger.onDetach.addListener((source, reason) => {
     if (shared && source && source.tabId === shared.tabId) stop(reason === "target_closed" ? "tab closed" : "browser", { detached: true });
+  });
+  // story BX6: the shared tab's events, only heard (never sent). A main-frame navigation clears every ref (a frame that
+  // names no parent counts as the main frame); a dialog stops the commands until the person closes it.
+  chrome.debugger.onEvent.addListener((source, method, params) => {
+    const s = shared;
+    if (!s || !source || source.tabId !== s.tabId) return;
+    const p = params && typeof params === "object" ? params : {};
+    if (method === "Page.frameNavigated") {
+      const frame = p.frame && typeof p.frame === "object" ? p.frame : {};
+      if (typeof frame.parentId === "string" && frame.parentId.length > 0) return;
+      s.refs = new Map();
+      s.gen += 1;
+    } else if (method === "Page.javascriptDialogOpening") {
+      s.dialog = true;
+      s.opened.resolve();
+    } else if (method === "Page.javascriptDialogClosed" && s.dialog) {
+      s.dialog = false;
+      s.opened = deferred();
+    }
   });
   chrome.runtime.onMessage.addListener(onPopup);
   port.onMessage.addListener(onHost);

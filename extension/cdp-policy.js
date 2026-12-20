@@ -7,8 +7,40 @@ export const ALLOWED = Object.freeze([
   "Page.navigateToHistoryEntry", "Runtime.callFunctionOn", "Page.getFrameTree",
 ]);
 
-// Runtime.callFunctionOn runs only a function the extension ships, named here. Empty in BX1: BX6 and BX9 add to it.
-export const FIXED_FUNCTIONS = Object.freeze({});
+// story BX6: run in the page on the item a ref names (`this`), with nothing joined into their text. isPassword answers
+// "password" when the item, or where focus went (through shadow roots), is a password field, "frame" when focus is in a
+// frame (its field can't be seen from here), else "ok". selectOption takes the values as an argument and picks the
+// options whose value or label matches; it answers one fixed word.
+function isPassword() {
+  const pw = (e) => !!e && e.tagName === "INPUT" && String(e.type).toLowerCase() === "password";
+  let a = this.ownerDocument ? this.ownerDocument.activeElement : null;
+  while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+  if (pw(this) || pw(a)) return "password";
+  if (a && (a.tagName === "IFRAME" || a.tagName === "FRAME")) return "frame";
+  return "ok";
+}
+
+function selectOption(values) {
+  if (!this || this.tagName !== "SELECT") return "not-select";
+  if (this.disabled) return "disabled";
+  if (!Array.isArray(values) || values.length === 0) return "missing";
+  if (values.length > 1 && !this.multiple) return "single";
+  const options = Array.from(this.options);
+  const picked = [];
+  for (const v of values) {
+    const o = options.find((x) => x.value === v || x.label === v);
+    if (!o) return "missing";
+    picked.push(o);
+  }
+  for (const o of options) o.selected = picked.includes(o);
+  this.dispatchEvent(new Event("input", { bubbles: true }));
+  this.dispatchEvent(new Event("change", { bubbles: true }));
+  return "selected";
+}
+
+// Runtime.callFunctionOn runs only a function the extension ships, named here, as its exact text. BX1 shipped none; BX6
+// adds the two above; BX9 adds its own.
+export const FIXED_FUNCTIONS = Object.freeze({ isPassword: String(isPassword), selectOption: String(selectOption) });
 
 export function checkCdp(method, params) {
   if (typeof method !== "string" || !ALLOWED.includes(method)) throw new Error("not allowed: " + String(method));
@@ -17,6 +49,12 @@ export function checkCdp(method, params) {
     if (typeof fn !== "string" || !Object.values(FIXED_FUNCTIONS).includes(fn)) {
       throw new Error("not allowed: a function the extension does not ship");
     }
+  }
+  // story BX6: a key event never carries editing commands (one can paste the person's clipboard) or a modifier (Ctrl or
+  // Cmd with a key can run a browser command)
+  if (method === "Input.dispatchKeyEvent" && params && typeof params === "object"
+    && (Object.prototype.hasOwnProperty.call(params, "commands") || (Object.prototype.hasOwnProperty.call(params, "modifiers") && params.modifiers !== 0))) {
+    throw new Error("not allowed: Input.dispatchKeyEvent with commands or modifiers");
   }
   // story BX2: navigate only to an http or https page; javascript:, data:, file: and chrome: never reach Chrome
   if (method === "Page.navigate") {
