@@ -3,7 +3,8 @@
 // the outline is JSON-quoted, so a page can't start a line of its own, and the hub's server frames it again. Only the
 // main frame's nodes are kept: a child frame (another frameId, same site or not) is not the origin the person allowed.
 export const MAX_TEXT = 200000;   // the outline, cut at a whole line before it is sent (the host takes up to 64 MiB)
-export const MAX_LINE = 2000;     // the url and the title
+export const MAX_LINE = 4000;     // the url and the title (story BX5a: the hub masks them, then cuts them to 2,000,
+                                  // so a key across the hub's cut reaches it whole)
 
 // a CDP AXValue's value as text
 function axText(v) {

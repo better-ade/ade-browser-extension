@@ -12,5 +12,7 @@
   character, no modifiers), `select_option`, `navigate` and `navigate_back`, each under the site guard and Stop. A
   main-frame navigation makes every ref stale, and refs count on across shares, so an earlier share's are stale too;
   while the page shows a dialog every command is refused at once (story BX6).
+- A snapshot sends the url and the title up to 4,000 characters; the hub masks them, then cuts them to 2,000, so a
+  key across the cut is still masked (story BX5a).
 - `bin/pack` writes the Chrome Web Store zip (Brave installs from the same store). The listing, the privacy policy, the
   icons and the store pictures are in the repo (story BX11).
