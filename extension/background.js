@@ -89,8 +89,9 @@ function cleanEntries(list) {
 
 export function createBackground(chrome, port, opts = {}) {
   const commands = opts.commands || COMMANDS;
-  // { tabId, folder, hub, hubName, code, ready, origin, reads, turn, refs, lastRef, gen, dialog, opened } or null
+  // { tabId, folder, hub, hubName, code, ready, origin, reads, turn, refs, gen, dialog, opened } or null
   let shared = null;
+  let lastRef = 0;            // refs count on across shares for the worker's life (story BX6): none is handed out twice
   let ended = null;           // why the last share ended (null: never shared)
   let waiting = [];           // [{ folder, hub, hubName, code }] from the host
   const pending = new Map();  // command id -> the share it runs in
@@ -128,7 +129,7 @@ export function createBackground(chrome, port, opts = {}) {
     }
     // gen counts the main frame's navigations; dialog is true while the page shows one, and opened resolves when it does
     const mine = { tabId, folder, hub, hubName: entry.hubName, code, ready: false, origin: null, reads: 0,
-      turn: Promise.resolve(), refs: new Map(), lastRef: 0, gen: 0, dialog: false, opened: deferred() };
+      turn: Promise.resolve(), refs: new Map(), gen: 0, dialog: false, opened: deferred() };
     shared = mine;
     let origin = null;
     try {
@@ -279,7 +280,8 @@ export function createBackground(chrome, port, opts = {}) {
   // the next call and, for a read, at the end; after a navigation, the next call is checked against the page it landed
   // on. Once the command has finished, it can make no more calls. Story BX5: `url` is the address the guard last checked
   // (from the history, never the frame tree); `refs()` starts the share's fresh set of refs (e<n>, counting on from the
-  // last snapshot's, so an old ref is never reused), each kept with its DOM node for the acts. Story BX6: `node(ref)`
+  // last snapshot's, in this share or an earlier one, so an old ref is never reused), each kept with its DOM node for
+  // the acts. Story BX6: `node(ref)`
   // gives a ref's DOM node, or refuses it as stale; once the main frame has navigated, a command that used a ref makes
   // no more calls (but a navigation) and a snapshot's refs are never kept; a dialog stops every command. An act's own
   // answer is fixed text, so it is not checked against the page at the end: the page may move because of it.
@@ -329,7 +331,7 @@ export function createBackground(chrome, port, opts = {}) {
         if (owner.gen === gen) owner.refs = map;
         return (backendNodeId) => {
           if (closed) throw new Error("the command has finished");
-          const ref = "e" + (++owner.lastRef);
+          const ref = "e" + (++lastRef);
           map.set(ref, backendNodeId);
           return ref;
         };

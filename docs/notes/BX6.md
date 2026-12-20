@@ -11,6 +11,8 @@ Story BX6 in ade-brain (ACs 1 to 9 here; AC10 and the six tools are in the hub's
   tab that won't is not shared. A `Page.frameNavigated` whose frame names no parent clears every ref and bumps the
   share's navigation count. A command that used a ref makes no more calls (but a navigation) once that count moves, and
   a snapshot that ran across a navigation keeps no refs.
+- Refs count on across shares (one counter for the service worker's life, BX5 review): a ref an agent kept from an
+  earlier share is stale in the next one, even after that share's first snapshot.
 - Dialogs: `Page.javascriptDialogOpening` sets the share's dialog until a `Page.javascriptDialogClosed`. While it is
   set, every command (reads too: "none of the commands wait on a page that is blocked") answers "the page shows a
   dialog; close it in the browser" before the guard, with no CDP call. A dialog that opens mid-command answers it at
@@ -28,4 +30,5 @@ Story BX6 in ade-brain (ACs 1 to 9 here; AC10 and the six tools are in the hub's
 - Not done (follow-ups): mouse events' `modifiers` are not checked at the door; `Page.navigatedWithinDocument` (a
   same-page history change) does not clear refs; a dialog already open when the tab is shared is not seen; the two
   fixed functions run in the page's own world, where its scripts can change what they see (BX9); `DOM.resolveNode`
-  objects are not released.
+  objects are not released; a service-worker restart ends the share and starts refs again from `e1` (keeping the
+  counter in `chrome.storage.session` would close that, but only the site list is stored today).

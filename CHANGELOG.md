@@ -10,6 +10,7 @@
   sites show in it, nothing is masked). Both go through the CDP policy and the site guard (story BX5).
 - The agent can act in the shared tab: `click`, `type` (never into a password field), `press_key` (a fixed table or one
   character, no modifiers), `select_option`, `navigate` and `navigate_back`, each under the site guard and Stop. A
-  main-frame navigation makes every ref stale; while the page shows a dialog every command is refused at once (story BX6).
+  main-frame navigation makes every ref stale, and refs count on across shares, so an earlier share's are stale too;
+  while the page shows a dialog every command is refused at once (story BX6).
 - `bin/pack` writes the Chrome Web Store zip (Brave installs from the same store). The listing, the privacy policy, the
   icons and the store pictures are in the repo (story BX11).

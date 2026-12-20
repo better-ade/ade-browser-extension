@@ -162,6 +162,15 @@ test("click_hits_centre_of_ref", async (t) => {
     for (const r of ["e1", "e5"]) assert.equal((await run(w, "click", { ref: r })).error, STALE, r);
     assert.deepEqual(w.commandCalls().slice(mark), []);
   });
+  await t.test("refs count on across shares: once the new share has a snapshot, the last share's refs still name nothing", async () => {
+    const fresh = Object.values(await snap(w));
+    const old = ["e1", "e2", "e3", "e4", "e5", "e6", "e7", "e8"];
+    assert.deepEqual(fresh, ["e9", "e10", "e11", "e12"], "the new share's refs go on from the last share's");
+    const mark = w.commandCalls().length;
+    for (const r of old) assert.equal((await run(w, "click", { ref: r })).error, STALE, r);
+    assert.deepEqual(w.commandCalls().slice(mark), [], "an earlier share's ref sends no event");
+    assert.equal((await run(w, "click", { ref: fresh[0] })).result, "clicked");
+  });
 });
 
 test("type_inserts_and_submits", async (t) => {
