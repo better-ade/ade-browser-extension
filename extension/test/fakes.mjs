@@ -41,13 +41,19 @@ export const EXAMPLE_ALLOWED = Object.freeze({
 // tabs.get and tabs.query give w.page as the tab's url (activeTab, granted by the click); w.noTabUrls = true gives no
 // url or title, as Chrome does without the tabs permission once activeTab has lapsed.
 // w.holdStorage = true keeps the next storage.get in flight until the test calls w.heldStorage.shift()().
+// Story BX6: the first Page.enable after each attach is the share's own (the Page domain's events); it is answered at
+// once (w.enableError fails it) and logged with "share" as a fourth item, so w.commandCalls() leaves it out.
+// w.atFirst = true gives a history whose current entry is the first (no earlier page). w.cdpEvent(method, params) is
+// a CDP event from the shared tab (chrome.debugger.onEvent).
 export function world({ attachError = null, detachError = null, send = null, sites = EXAMPLE_ALLOWED, page = "https://example.test/page" } = {}) {
   const log = [];
-  const ev = { idle: event(), removed: event(), updated: event(), detach: event(), message: event(), portMessage: event(), portDisconnect: event() };
+  const ev = { idle: event(), removed: event(), updated: event(), detach: event(), message: event(), portMessage: event(), portDisconnect: event(),
+    cdpEvent: event() };
   const inflight = [];
   const store = new Map(Object.entries(JSON.parse(JSON.stringify(sites))));
   const w = { log, ev, inflight, store, badge: undefined, holdHistory: false, noTabUrls: false, entryId: 10, frame: undefined,
-    earlier: "about:blank", later: "https://forward.test/", holdStorage: false, heldStorage: [] };
+    earlier: "about:blank", later: "https://forward.test/", holdStorage: false, heldStorage: [], enableError: null, atFirst: false };
+  let enables = 0;   // the attaches whose share's Page.enable has been answered
   let current = page;
   Object.defineProperty(w, "page", { enumerable: true, get: () => current, set: (v) => { current = v; w.entryId += 1; } });
   const copy = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
@@ -57,10 +63,20 @@ export function world({ attachError = null, detachError = null, send = null, sit
       attach: async (target, version) => { log.push(["attach", target.tabId, version]); if (attachError) throw new Error(attachError); },
       detach: async (target) => { log.push(["detach", target.tabId]); if (detachError) throw new Error(detachError); },
       sendCommand: (target, method, params) => {
+        const attaches = log.filter((e) => e[0] === "attach").length;
+        if (method === "Page.enable" && attaches > enables) {
+          enables = attaches;
+          log.push(["sendCommand", target.tabId, method, "share"]);
+          return w.enableError ? Promise.reject(new Error(w.enableError)) : Promise.resolve({});
+        }
         log.push(["sendCommand", target.tabId, method]);
         if (method === "Page.getNavigationHistory") {
           if (w.holdHistory) return new Promise((resolve, reject) => inflight.push({ method, params, resolve, reject }));
           if (w.page === null) return Promise.reject(new Error("No tab with given id " + target.tabId + "."));
+          if (w.atFirst) return Promise.resolve({ currentIndex: 0, entries: [
+            { id: w.entryId, url: w.page, title: "a page", transitionType: "typed" },
+            { id: 3, url: w.later, title: "a later page", transitionType: "link" },
+          ] });
           return Promise.resolve({ currentIndex: 1, entries: [
             { id: 1, url: w.earlier, title: "", transitionType: "typed" },
             { id: w.entryId, url: w.page, title: "a page", transitionType: "link" },
@@ -76,6 +92,7 @@ export function world({ attachError = null, detachError = null, send = null, sit
         return new Promise((resolve, reject) => inflight.push({ method, params, resolve, reject }));
       },
       onDetach: ev.detach,
+      onEvent: ev.cdpEvent,
     },
     action: { setBadgeText: async ({ text }) => { log.push(["badge", text]); w.badge = text; } },
     idle: { setDetectionInterval: (s) => { log.push(["idleInterval", s]); }, onStateChanged: ev.idle },
@@ -120,7 +137,8 @@ export function world({ attachError = null, detachError = null, send = null, sit
   w.replies = () => w.port.posted.filter((m) => Object.prototype.hasOwnProperty.call(m, "id"));
   w.calls = (name) => log.filter((e) => e[0] === name);
   // the CDP calls a command made itself, leaving out the guard's reads of the history and the main frame (story BX2)
-  w.commandCalls = () => w.calls("sendCommand").filter((c) => c[2] !== "Page.getNavigationHistory" && c[2] !== "Page.getFrameTree");
+  w.commandCalls = () => w.calls("sendCommand").filter((c) => c[2] !== "Page.getNavigationHistory" && c[2] !== "Page.getFrameTree" && c[3] !== "share");
+  w.cdpEvent = (method, params, tabId = 7) => ev.cdpEvent.fire({ tabId }, method, params);
   // the shared tab lands on url, and Chrome says so the way it does without the tabs permission: a status, no url
   w.navigate = (url, tabId = 7) => { w.page = url; ev.updated.fire(tabId, { status: "loading" }, { id: tabId }); ev.updated.fire(tabId, { status: "complete" }, { id: tabId }); };
   return w;

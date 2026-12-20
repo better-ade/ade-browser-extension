@@ -39,7 +39,7 @@ test("no_dynamic_code_and_one_cdp_door", async (t) => {
   const files = shipped();
   await t.test("the shipped files are the expected ones", () => {
     assert.deepEqual(files, ["background.js", "cdp-policy.js", "icons/icon128.png", "icons/icon16.png", "icons/icon48.png",
-      "manifest.json", "package.json", "popup.html", "popup.js", "read.js", "sites.js"]);
+      "manifest.json", "package.json", "popup.html", "popup.js", "read.js", "sites.js"].concat("act.js").sort());
   });
   await t.test("no dynamic code and no remote script", () => {
     const banned = [
@@ -78,8 +78,8 @@ test("no_dynamic_code_and_one_cdp_door", async (t) => {
     for (const [f, src] of Object.entries(js)) {
       for (const m of src.matchAll(/\bdebugger\b/g)) {
         const around = src.slice(Math.max(0, m.index - 7), m.index + 40);
-        assert.ok(/^chrome\.debugger\.(attach|detach|sendCommand|onDetach\.addListener)\b/.test(around),
-          `extension/${f}: a debugger use other than chrome.debugger.<attach|detach|sendCommand|onDetach>: ${around}`);
+        assert.ok(/^chrome\.debugger\.(attach|detach|sendCommand|onDetach\.addListener|onEvent\.addListener)\b/.test(around),
+          `extension/${f}: a debugger use other than chrome.debugger.<attach|detach|sendCommand|onDetach|onEvent>: ${around}`);
       }
       assert.ok(!/\bchrome\s*\[/.test(src), `extension/${f}: chrome[...]`);
       assert.ok(!/\bReflect\b|\bglobalThis\s*\[|\bself\s*\[/.test(src), `extension/${f}: an indirect lookup`);

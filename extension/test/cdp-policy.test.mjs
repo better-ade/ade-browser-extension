@@ -38,8 +38,12 @@ test("cdp_policy_allowlist", async (t) => {
     for (const m of [undefined, null, 1, {}, ["Page.enable"]]) assert.throws(() => checkCdp(m, {}), /not allowed/);
   });
   await t.test("callFunctionOn runs only a function the extension ships", () => {
-    // BX1 ships none: BX6 and BX9 add each one, in a reviewed change
-    assert.deepEqual(Object.keys(FIXED_FUNCTIONS), []);
+    // BX1 shipped none; BX6 adds the password check and the list pick (BX9 adds its own, each in a reviewed change)
+    assert.deepEqual(Object.keys(FIXED_FUNCTIONS).sort(), ["isPassword", "selectOption"]);
+    for (const fd of Object.values(FIXED_FUNCTIONS)) {
+      assert.doesNotThrow(() => checkCdp("Runtime.callFunctionOn", { functionDeclaration: fd, objectId: "1" }));
+      assert.throws(() => checkCdp("Runtime.callFunctionOn", { functionDeclaration: fd + " ", objectId: "1" }), /not allowed/);
+    }
     for (const fd of ["function () { return document.cookie; }", "() => 1", "", " ", undefined, null, 42, {}]) {
       assert.throws(() => checkCdp("Runtime.callFunctionOn", { functionDeclaration: fd, objectId: "1" }), /not allowed/);
     }
