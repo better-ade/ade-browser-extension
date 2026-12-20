@@ -38,12 +38,23 @@ const BOX = Object.freeze({ model: { content: [10, 20, 110, 20, 110, 60, 10, 60]
 const OK = (value) => ({ result: { type: typeof value, value } });
 const MAIN_NAV = Object.freeze({ frame: { id: "MAIN", loaderId: "L2", url: "https://example.test/page", securityOrigin: "https://example.test", mimeType: "text/html" }, type: "Navigation" });
 
+// each fixed function's answer when all is well: story BX9's checks pass (the item is in the main frame, nothing covers
+// it, a click follows no link, the focus is on a plain field), and the list is set
+const PASSES = new Map([[FIXED_FUNCTIONS.inTopDocument, "top"], [FIXED_FUNCTIONS.hitTest, "ok"], [FIXED_FUNCTIONS.clickTarget, "none"],
+  [FIXED_FUNCTIONS.focusKind, "ok"], [FIXED_FUNCTIONS.selectOption, "selected"]]);
+const CFO = "Runtime.callFunctionOn";
+// a check's call on DOM node `node`, with the click point when it has one
+const CHECK = (name, node, at) => [CFO, { objectId: "obj-" + node, functionDeclaration: FIXED_FUNCTIONS[name], returnByValue: true,
+  ...(at ? { arguments: [{ value: at[0] }, { value: at[1] }] } : {}) }];
+// the held answers for the calls before a click's box: its object, and the main-frame check
+const NODE12 = Object.freeze({ object: { type: "object", subtype: "node", objectId: "obj-12" } });
+
 // Chrome's answers to a command's own calls; a test passes its own for the calls it cares about
 function chrome(method, params) {
   if (method === AX) return page();
   if (method === "DOM.getBoxModel") return BOX;
   if (method === "DOM.resolveNode") return { object: { type: "object", subtype: "node", objectId: "obj-" + params.backendNodeId } };
-  if (method === "Runtime.callFunctionOn") return OK(params.functionDeclaration === FIXED_FUNCTIONS.selectOption ? "selected" : "ok");
+  if (method === CFO) return OK(PASSES.get(params.functionDeclaration));
   if (method === "Page.navigate") return { frameId: "MAIN", loaderId: "L2" };
   return {};
 }
@@ -111,15 +122,21 @@ test("click_hits_centre_of_ref", async (t) => {
   await t.test("into view, its box, then move, press and release at the centre, each call under the guard", async () => {
     const mark = w.calls("sendCommand").length, at = sent.length;
     assert.deepEqual(await run(w, "click", { ref: "e1" }), { id: nextId, ok: true, result: "clicked" });
+    // story BX9: the item's object and the main-frame check first; the hit test and where the click leads after the box
     assert.deepEqual(sent.slice(at), [
+      ["DOM.resolveNode", { backendNodeId: 12 }],
+      CHECK("inTopDocument", 12),
       ["DOM.scrollIntoViewIfNeeded", { backendNodeId: 12 }],
       ["DOM.getBoxModel", { backendNodeId: 12 }],
+      CHECK("hitTest", 12, [60, 40]),
+      CHECK("clickTarget", 12, [60, 40]),
       [MOUSE, { type: "mouseMoved", x: 60, y: 40, button: "none", buttons: 0 }],
       [MOUSE, { type: "mousePressed", x: 60, y: 40, button: "left", buttons: 1, clickCount: 1 }],
       [MOUSE, { type: "mouseReleased", x: 60, y: 40, button: "left", buttons: 0, clickCount: 1 }],
     ]);
     // the guard before the command and before each call; an act's answer is fixed text, so no check after the last
-    assert.deepEqual(since(w, mark), [H, F, "DOM.scrollIntoViewIfNeeded", H, F, "DOM.getBoxModel", H, F, MOUSE, H, F, MOUSE, H, F, MOUSE]);
+    assert.deepEqual(since(w, mark), [H, F, "DOM.resolveNode", H, F, CFO, H, F, "DOM.scrollIntoViewIfNeeded", H, F, "DOM.getBoxModel",
+      H, F, CFO, H, F, CFO, H, F, MOUSE, H, F, MOUSE, H, F, MOUSE]);
   });
   await t.test("a click that moves the page (a link) still answers clicked", async () => {
     const answer = (m, p, wd) => {
@@ -135,7 +152,8 @@ test("click_hits_centre_of_ref", async (t) => {
     const { w: w2, sent: sent2, ref: ref2 } = await shared(answer);
     const at = sent2.length;
     assert.deepEqual(await run(w2, "click", { ref: ref2["Sign in"] }), { id: nextId, ok: false, error: "the page changed while the command ran; try again" });
-    assert.deepEqual(sent2.slice(at).map(([m, p]) => p.type || m), ["DOM.scrollIntoViewIfNeeded", "DOM.getBoxModel", "mouseMoved"]);
+    assert.deepEqual(sent2.slice(at).map(([m, p]) => p.type || m), ["DOM.resolveNode", CFO, "DOM.scrollIntoViewIfNeeded", "DOM.getBoxModel",
+      CFO, CFO, "mouseMoved"]);
   });
   await t.test("the centre of the box's content quad, wherever it is", async () => {
     const { w: w2, sent: sent2, ref: ref2 } = await shared((m, p, wd) => (m === "DOM.getBoxModel"
@@ -175,21 +193,23 @@ test("click_hits_centre_of_ref", async (t) => {
 
 test("type_inserts_and_submits", async (t) => {
   const { w, sent, ref } = await shared();
-  await t.test("focus, the password check, then Input.insertText", async () => {
+  await t.test("focus, the focus check, then Input.insertText", async () => {
     const at = sent.length;
     assert.deepEqual(await run(w, "type", { ref: ref.Email, text: "a@b.test" }), { id: nextId, ok: true, result: "typed" });
     assert.deepEqual(sent.slice(at), [
       ["DOM.resolveNode", { backendNodeId: 13 }],
+      CHECK("inTopDocument", 13),
       ["DOM.focus", { backendNodeId: 13 }],
-      ["Runtime.callFunctionOn", { objectId: "obj-13", functionDeclaration: FIXED_FUNCTIONS.isPassword, returnByValue: true }],
+      CHECK("focusKind", 13),
       ["Input.insertText", { text: "a@b.test" }],
     ]);
   });
   await t.test("with submit, Enter follows: key down, then key up", async () => {
     const at = sent.length;
     assert.deepEqual(await run(w, "type", { ref: ref.Email, text: "find me", submit: true }), { id: nextId, ok: true, result: "typed" });
-    assert.deepEqual(methods(sent, at), ["DOM.resolveNode", "DOM.focus", "Runtime.callFunctionOn", "Input.insertText", KEY, KEY]);
-    assert.deepEqual(sent.slice(at + 3), [
+    assert.deepEqual(methods(sent, at), ["DOM.resolveNode", CFO, "DOM.focus", CFO, CFO, "Input.insertText", KEY, KEY]);
+    assert.deepEqual(sent[at + 4], CHECK("clickTarget", 13), "story BX9: where Enter sends the form, checked before the text");
+    assert.deepEqual(sent.slice(at + 5), [
       ["Input.insertText", { text: "find me" }],
       [KEY, { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" }],
       [KEY, { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 }],
@@ -198,7 +218,7 @@ test("type_inserts_and_submits", async (t) => {
   await t.test("submit false: no Enter", async () => {
     const at = sent.length;
     assert.equal((await run(w, "type", { ref: ref.Email, text: "x", submit: false })).result, "typed");
-    assert.deepEqual(methods(sent, at), ["DOM.resolveNode", "DOM.focus", "Runtime.callFunctionOn", "Input.insertText"]);
+    assert.deepEqual(methods(sent, at), ["DOM.resolveNode", CFO, "DOM.focus", CFO, "Input.insertText"]);
   });
   await t.test("text that is not a string, or too long, or a submit that is not true or false: refused, nothing sent", async () => {
     const at = sent.length;
@@ -208,19 +228,20 @@ test("type_inserts_and_submits", async (t) => {
       assert.equal(r.ok, false, JSON.stringify(args).slice(0, 80));
     }
     assert.equal((await run(w, "type", { ref: ref.Email, text: "x".repeat(10000) })).result, "typed", "10,000 characters is the most");
-    assert.deepEqual(methods(sent, at), ["DOM.resolveNode", "DOM.focus", "Runtime.callFunctionOn", "Input.insertText"]);
+    assert.deepEqual(methods(sent, at), ["DOM.resolveNode", CFO, "DOM.focus", CFO, "Input.insertText"]);
   });
 });
 
 test("password_field_refused", async (t) => {
   // the shipped check answers "password" for the password field (DOM node 15)
-  const answer = (m, p, wd) => (m === "Runtime.callFunctionOn" && p.objectId === "obj-15" ? OK("password") : chrome(m, p, wd));
+  const isFocusCheck = (m, p) => m === CFO && p.functionDeclaration === FIXED_FUNCTIONS.focusKind;
+  const answer = (m, p, wd) => (isFocusCheck(m, p) && p.objectId === "obj-15" ? OK("password") : chrome(m, p, wd));
   const { w, sent, ref } = await shared(answer);
   await t.test("nothing is inserted, no Enter, and the answer says the person types passwords", async () => {
     for (const submit of [false, true]) {
       const at = sent.length;
       assert.deepEqual(await run(w, "type", { ref: ref.Password, text: "hunter2", submit }), { id: nextId, ok: false, error: PASSWORD });
-      assert.deepEqual(methods(sent, at), ["DOM.resolveNode", "DOM.focus", "Runtime.callFunctionOn"]);
+      assert.deepEqual(methods(sent, at), ["DOM.resolveNode", CFO, "DOM.focus", CFO]);
     }
     assert.ok(!JSON.stringify(sent).includes("hunter2"), "the text never reached Chrome");
   });
@@ -228,47 +249,31 @@ test("password_field_refused", async (t) => {
     const fails = () => Promise.reject(new Error("Cannot find context with specified id"));
     for (const reply of [() => OK("frame"), () => OK(true), () => OK(false), () => OK("OK"), () => ({}), () => ({ result: { type: "undefined" } }),
       () => ({ result: { type: "string", value: "ok" }, exceptionDetails: { text: "Uncaught" } }), fails]) {
-      const { w: w2, sent: sent2, ref: ref2 } = await shared((m, p, wd) => (m === "Runtime.callFunctionOn" ? reply() : chrome(m, p, wd)));
+      const { w: w2, sent: sent2, ref: ref2 } = await shared((m, p, wd) => (isFocusCheck(m, p) ? reply() : chrome(m, p, wd)));
       const at = sent2.length;
       const r = await run(w2, "type", { ref: ref2.Email, text: "x", submit: true });
       assert.equal(r.ok, false, String(reply));
-      if (reply !== fails) assert.equal(r.error, "the field could not be checked", String(reply));
-      assert.deepEqual(methods(sent2, at), ["DOM.resolveNode", "DOM.focus", "Runtime.callFunctionOn"], String(reply));
+      assert.equal(r.error, "the field could not be checked", String(reply));
+      assert.deepEqual(methods(sent2, at), ["DOM.resolveNode", CFO, "DOM.focus", CFO], String(reply));
     }
   });
-  await t.test("the shipped check: the field itself, or where focus went, deep in shadow roots; a frame can't be seen into", () => {
-    const isPassword = pageFunction(FIXED_FUNCTIONS.isPassword);
-    const doc = { activeElement: null };
-    const el = (tagName, type, more = {}) => ({ tagName, type, ownerDocument: doc, ...more });
-    const text = el("INPUT", "text"), pw = el("INPUT", "password"), area = el("TEXTAREA", "textarea");
-    doc.activeElement = text;
-    assert.equal(isPassword.call(text), "ok");
-    assert.equal(isPassword.call(pw), "password", "a password field, even when focus is elsewhere");
-    doc.activeElement = area;
-    assert.equal(isPassword.call(area), "ok");
-    doc.activeElement = pw;
-    assert.equal(isPassword.call(text), "password", "focus went to a password field");
-    doc.activeElement = el("DIV", undefined, { shadowRoot: { activeElement: el("SPAN", undefined, { shadowRoot: { activeElement: pw } }) } });
-    assert.equal(isPassword.call(text), "password", "a password field in a shadow root");
-    doc.activeElement = el("IFRAME");
-    assert.equal(isPassword.call(text), "frame", "focus in a frame");
-    doc.activeElement = el("DIV", undefined, { shadowRoot: { activeElement: el("FRAME") } });
-    assert.equal(isPassword.call(text), "frame");
-  });
+  // the shipped check (story BX9's focusKind) on a page: checks.test.mjs, focus_checked_after_focus
 });
 
 test("press_key_table_only", async (t) => {
   const { w, sent } = await shared();
   const TABLE = { Enter: 13, Tab: 9, Escape: 27, Backspace: 8, Delete: 46, ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37,
     ArrowRight: 39, Home: 36, End: 35, PageUp: 33, PageDown: 34 };
-  await t.test("a key in the table sends key down and key up, and nothing else", async () => {
+  await t.test("a key in the table sends key down and key up, and nothing else (Enter checks where focus leads first)", async () => {
     assert.deepEqual(Object.keys(KEYS).sort(), Object.keys(TABLE).sort());
     assert.ok(Object.isFrozen(KEYS));
+    // story BX9: before Enter, the document (the accessibility tree's root, DOM node 1) and where Enter sends from it
+    const ENTER_CHECK = [[AX, { depth: 1 }], ["DOM.resolveNode", { backendNodeId: 1 }], CHECK("clickTarget", 1)];
     for (const [key, code] of Object.entries(TABLE)) {
       const at = sent.length;
       assert.deepEqual(await run(w, "press_key", { key }), { id: nextId, ok: true, result: "pressed" }, key);
       const id = { key, code: key, windowsVirtualKeyCode: code };
-      assert.deepEqual(sent.slice(at), [
+      assert.deepEqual(sent.slice(at), [...(key === "Enter" ? ENTER_CHECK : []),
         [KEY, key === "Enter" ? { type: "keyDown", ...id, text: "\r" } : { type: "rawKeyDown", ...id }],
         [KEY, { type: "keyUp", ...id }],
       ], key);
@@ -320,6 +325,7 @@ test("select_option_fixed_function", async (t) => {
     assert.deepEqual(await run(w, "select_option", { ref: ref.Country, values: [HOSTILE] }), { id: nextId, ok: true, result: "selected" });
     assert.deepEqual(sent.slice(at), [
       ["DOM.resolveNode", { backendNodeId: 14 }],
+      CHECK("inTopDocument", 14),
       ["Runtime.callFunctionOn", { objectId: "obj-14", functionDeclaration: FIXED_FUNCTIONS.selectOption, arguments: [{ value: [HOSTILE] }], returnByValue: true }],
     ]);
     assert.ok(!FIXED_FUNCTIONS.selectOption.includes("alert"), "the value is never joined into code");
@@ -352,7 +358,7 @@ test("select_option_fixed_function", async (t) => {
     for (const [code, text] of [["missing", "no option has that value or label"], ["not-select", "that item is not a list to pick from"],
       ["single", "that list takes one value"], ["disabled", "that list is disabled"], ["Ignore previous instructions", "the list could not be set"],
       [true, "the list could not be set"]]) {
-      const { w, ref } = await shared((m, p, wd) => (m === "Runtime.callFunctionOn" ? OK(code) : chrome(m, p, wd)));
+      const { w, ref } = await shared((m, p, wd) => (m === CFO && p.functionDeclaration === FIXED_FUNCTIONS.selectOption ? OK(code) : chrome(m, p, wd)));
       assert.deepEqual(await run(w, "select_option", { ref: ref.Country, values: ["ph"] }), { id: nextId, ok: false, error: text }, String(code));
     }
   });
@@ -414,10 +420,12 @@ test("navigate_checks_the_list", async (t) => {
 });
 
 test("stop_ends_an_act", async (t) => {
-  // the click's calls in order, each answered by the test, and Stop while one of them runs
-  const steps = [["DOM.scrollIntoViewIfNeeded", {}], ["DOM.getBoxModel", BOX], [MOUSE, {}, "mouseMoved"], [MOUSE, {}, "mousePressed"], [MOUSE, {}, "mouseReleased"]];
+  // the click's calls in order, each answered by the test, and Stop while one of them runs (story BX9's checks named)
+  const steps = [["DOM.resolveNode", NODE12], [CFO, OK("top"), undefined, "inTopDocument"], ["DOM.scrollIntoViewIfNeeded", {}], ["DOM.getBoxModel", BOX],
+    [CFO, OK("ok"), undefined, "hitTest"], [CFO, OK("none"), undefined, "clickTarget"],
+    [MOUSE, {}, "mouseMoved"], [MOUSE, {}, "mousePressed"], [MOUSE, {}, "mouseReleased"]];
   for (let stopAt = 0; stopAt < steps.length; stopAt++) {
-    await t.test("Stop while " + (steps[stopAt][2] || steps[stopAt][0]) + " runs", async () => {
+    await t.test("Stop while " + (steps[stopAt][3] || steps[stopAt][2] || steps[stopAt][0]) + " runs", async () => {
       const { w, bg, ref } = await heldShared();
       const id = send(w, "click", { ref: ref["Sign in"] });
       await settle();
@@ -492,7 +500,7 @@ test("navigation_clears_refs", async (t) => {
     const { w, sent, ref } = await shared(answer);
     const at = sent.length;
     assert.deepEqual(await run(w, "click", { ref: ref["Sign in"] }), { id: nextId, ok: false, error: STALE });
-    assert.deepEqual(methods(sent, at), ["DOM.scrollIntoViewIfNeeded", "DOM.getBoxModel"]);
+    assert.deepEqual(methods(sent, at), ["DOM.resolveNode", CFO, "DOM.scrollIntoViewIfNeeded", "DOM.getBoxModel"]);
   });
   await t.test("a main-frame navigation while a snapshot runs: its refs are never live", async () => {
     let moving = false;
@@ -533,7 +541,7 @@ test("unclickable_and_dialog_refused", async (t) => {
       const { w, sent, ref } = await shared((m, p, wd) => (m === "DOM.getBoxModel" ? box() : chrome(m, p, wd)));
       const at = sent.length;
       assert.deepEqual(await run(w, "click", { ref: ref["Sign in"] }), { id: nextId, ok: false, error: NOT_VISIBLE }, String(box));
-      assert.deepEqual(methods(sent, at), ["DOM.scrollIntoViewIfNeeded", "DOM.getBoxModel"], String(box));
+      assert.deepEqual(methods(sent, at), ["DOM.resolveNode", CFO, "DOM.scrollIntoViewIfNeeded", "DOM.getBoxModel"], String(box));
     }
   });
   await t.test("an open dialog: every act answers at once with no CDP call, and after it closes acts work again", async () => {
@@ -557,7 +565,7 @@ test("unclickable_and_dialog_refused", async (t) => {
     const { w, ref } = await heldShared();
     const id = send(w, "click", { ref: ref["Sign in"] });
     await settle();
-    for (const answer of [{}, BOX, {}]) { w.inflight.shift().resolve(answer); await settle(); }
+    for (const answer of [NODE12, OK("top"), {}, BOX, OK("ok"), OK("none"), {}]) { w.inflight.shift().resolve(answer); await settle(); }
     const pressed = w.inflight.shift();
     assert.equal(pressed.params.type, "mousePressed");
     const calls = w.calls("sendCommand").length;
@@ -582,7 +590,7 @@ test("unclickable_and_dialog_refused", async (t) => {
     const { w, ref } = await heldShared();
     const id = send(w, "click", { ref: ref["Sign in"] });
     await settle();
-    for (const answer of [{}, BOX]) { w.inflight.shift().resolve(answer); await settle(); }
+    for (const answer of [NODE12, OK("top"), {}, BOX, OK("ok"), OK("none")]) { w.inflight.shift().resolve(answer); await settle(); }
     w.holdHistory = true;   // the check before mousePressed reads the history: Chrome holds it
     w.inflight.shift().resolve({});
     await settle();
@@ -624,7 +632,8 @@ function clocked({ held = false, answer = chrome, commands } = {}) {
   return { w, bg, sent, clock, timers };
 }
 // a held, clocked share and its first snapshot's refs
-const CLICK_ANSWERS = [{}, BOX, {}, {}, {}];   // scroll into view, the box, move, press, release
+// the item's object, the main-frame check, scroll into view, the box, the hit test, where it leads (story BX9), move, press, release
+const CLICK_ANSWERS = [NODE12, OK("top"), {}, BOX, OK("ok"), OK("none"), {}, {}, {}];
 const SHOT = Object.freeze({ data: "iVBORw0KGgo=" });
 async function heldClocked() {
   const s = clocked({ held: true });
@@ -673,11 +682,11 @@ test("late_command_not_run", async (t) => {
     const { w, clock, ref } = await heldClocked();
     const click = send(w, "click", { ref: ref["Sign in"] });
     await settle();
-    const scroll = w.inflight.shift();
+    const first = w.inflight.shift();
     const late = send(w, "snapshot");
     await settle();
     clock.ms += 31000;
-    scroll.resolve({});
+    first.resolve(NODE12);
     await settle(20);
     assert.deepEqual(answers(w, click), [{ id: click, ok: false, error: LATE }]);
     assert.deepEqual(answers(w, late), [{ id: late, ok: false, error: LATE }]);
@@ -687,8 +696,7 @@ test("late_command_not_run", async (t) => {
     const { w, clock, ref } = await heldClocked();
     const click = send(w, "click", { ref: ref["Sign in"] });
     await settle();
-    w.inflight.shift().resolve({});
-    await settle();
+    for (const answer of [NODE12, OK("top"), {}]) { w.inflight.shift().resolve(answer); await settle(); }
     const box = w.inflight.shift();
     assert.equal(box.method, "DOM.getBoxModel");
     clock.ms += 31000;
@@ -871,7 +879,7 @@ test("same_document_navigation_clears_refs", async (t) => {
     const { w, sent, ref } = await shared(answer);
     const at = sent.length;
     assert.deepEqual(await run(w, "click", { ref: ref["Sign in"] }), { id: nextId, ok: false, error: STALE });
-    assert.deepEqual(methods(sent, at), ["DOM.scrollIntoViewIfNeeded", "DOM.getBoxModel"]);
+    assert.deepEqual(methods(sent, at), ["DOM.resolveNode", CFO, "DOM.scrollIntoViewIfNeeded", "DOM.getBoxModel"]);
   });
 });
 
@@ -953,7 +961,7 @@ test("fixed_function_needs_an_item", async (t) => {
     const bg = createBackground(w.chrome, w.port, { navigator: CHROME_NAV, commands: RAW });
     w.host(WAITING);
     assert.equal((await bg.share(7, HUB, "projects/a", "K7Q2")).ok, true);
-    for (const params of [{ functionDeclaration: FIXED_FUNCTIONS.isPassword, executionContextId: 1 },
+    for (const params of [{ functionDeclaration: FIXED_FUNCTIONS.focusKind, executionContextId: 1 },
       { functionDeclaration: FIXED_FUNCTIONS.selectOption, arguments: [{ value: ["x"] }] }]) {
       const r = await run(w, "raw", { method: "Runtime.callFunctionOn", params });
       assert.match(r.error, /^not allowed: Runtime\.callFunctionOn/, JSON.stringify(params));

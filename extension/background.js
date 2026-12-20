@@ -3,8 +3,9 @@
 // allowed for that folder, checked when each command runs and again when it has run, one command at a time. Story BX6:
 // the acts, with the share listening for the main frame's navigations (they clear the refs) and the page's dialogs (no
 // command waits on a blocked page). Story BX6a: no command runs late, a dialog open at share is seen, a same-document
-// navigation clears the refs too, and refs count on across a worker restart. The wire contract with the native host is
-// in .ade/context/browser-extension.md.
+// navigation clears the refs too, and refs count on across a worker restart. Story BX9: an act checks where it lands
+// (act.js); once its checks pass, a main-frame navigation refuses its next call, and Chrome's own error on any of its
+// calls answers fixed text. The wire contract with the native host is in .ade/context/browser-extension.md.
 import { ACT_COMMANDS } from "./act.js";
 import { checkCdp } from "./cdp-policy.js";
 import { READ_COMMANDS } from "./read.js";
@@ -48,6 +49,9 @@ const DIALOG = "the page shows a dialog; close it in the browser";
 // made, since every call that needs it would wait until the person closes the dialog
 const LATE = "the command waited too long and was not run";
 const LATE_MS = 30000;
+// story BX9: a main-frame navigation since an act's checks passed; Chrome's own error on a call an act sent
+const RECHECK = "the page changed; take a new snapshot";
+const REFUSED = "the browser refused that act; take a new snapshot";
 const DIALOG_AT_SHARE = "the page shows a dialog; close it and share again";
 const PROBE_MS = 2000;
 
@@ -248,8 +252,8 @@ export function createBackground(chrome, port, opts = {}) {
   // the only CDP door: the policy first, and only for the share the command runs in, on a copy of the params made on
   // entry, before waiting for its turn (a command's calls run one after another); a navigate only to a listed site, sent
   // as the address that was checked; back or forward only to an entry of the tab's history on the list, sent as its id
-  // alone (story BX2)
-  async function cdp(method, raw, owner, turn = null) {
+  // alone (story BX2). Story BX9: `chromeError`, when given, is the answer to Chrome's own error on the call
+  async function cdp(method, raw, owner, turn = null, chromeError = null) {
     const params = plain(raw);
     if (turn) await turn();
     if (!owner || shared !== owner) throw new Error("the share ended");
@@ -270,7 +274,11 @@ export function createBackground(chrome, port, opts = {}) {
       if (shared !== owner) throw new Error("the share ended");
       sent = { entryId };
     }
-    return chrome.debugger.sendCommand({ tabId: owner.tabId }, method, sent);
+    try {
+      return await chrome.debugger.sendCommand({ tabId: owner.tabId }, method, sent);
+    } catch (e) {   // story BX9: an act's answer is fixed text, so Chrome's own error (it may quote the page) is not passed on
+      throw chromeError === null ? e : new Error(chromeError);
+    }
   }
 
   // the shared tab's current history entry, { id, origin, url }, never from tabs.get (no tabs permission); the newest
@@ -341,7 +349,9 @@ export function createBackground(chrome, port, opts = {}) {
   // gives a ref's DOM node, or refuses it as stale; once the main frame has navigated, a command that used a ref makes
   // no more calls (but a navigation) and a snapshot's refs are never kept; a dialog stops every command. An act's own
   // answer is fixed text, so it is not checked against the page at the end: the page may move because of it.
-  // Story BX6a: an act makes no call once `late()` (30 s since the command arrived).
+  // Story BX6a: an act makes no call once `late()` (30 s since the command arrived). Story BX9: `allowed(url)` says
+  // whether an address is http or https on the folder's list; once an act calls `checked()`, a main-frame navigation
+  // since the command started refuses each later call; Chrome's own error on an act's call answers fixed text.
   async function runCommand(owner, seen, fn, args, act, watch, late) {
     let calls = Promise.resolve();
     let moved = false;    // a navigation was sent: what the guard saw is stale
@@ -349,10 +359,12 @@ export function createBackground(chrome, port, opts = {}) {
     let closed = false;
     let usedRef = false;  // the command named a ref
     let refused = null;   // why a call was refused before it was sent: this, not what the command made of it, is the answer
+    let checked = false;  // story BX9: the act's checks have passed
     const gen = owner.gen;
     const still = (method) => {
       if (watch.shown) throw new Error(DIALOG);
       if (act && late()) throw new Error(LATE);
+      if (checked && owner.gen !== gen) throw new Error(RECHECK);
       if (usedRef && owner.gen !== gen && !NAVIGATIONS.includes(method)) throw new Error(STALE);
     };
     const ctx = Object.freeze({
@@ -371,11 +383,20 @@ export function createBackground(chrome, port, opts = {}) {
             throw e;
           }
           if (NAVIGATIONS.includes(method)) moved = true; else looked = true;
-        });
+        }, act ? REFUSED : null);
         calls = before.then(() => call).then(() => {}, () => {});   // a call refused at once still waits its turn
         return watch.until(call);
       },
       get url() { return seen.url; },
+      allowed: async (url) => {
+        if (closed) throw new Error("the command has finished");
+        const origin = originOf(url);
+        return origin !== null && (await sites.allowed(owner.hub, owner.folder, origin)) === true;
+      },
+      checked: () => {
+        if (closed) throw new Error("the command has finished");
+        checked = true;
+      },
       node: (ref) => {
         if (closed) throw new Error("the command has finished");
         usedRef = true;
