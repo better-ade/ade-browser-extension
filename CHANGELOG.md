@@ -22,5 +22,7 @@
   allowed site in this tab; `type` checks where focus went (no password or secret field) and, with submit, where the
   form goes; Enter checks the form; every ref act refuses an item in another frame; a navigation after the checks
   refuses the act; Chrome's own errors answer fixed text (story BX9).
+- Those checks follow content slotted into shadow roots and see into closed ones, run again between the mouse's move and
+  the press, and read an empty link or form target as the page's `<base target>` (story BX9).
 - `bin/pack` writes the Chrome Web Store zip (Brave installs from the same store). The listing, the privacy policy, the
   icons and the store pictures are in the repo (story BX11).

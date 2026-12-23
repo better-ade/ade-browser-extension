@@ -216,13 +216,15 @@ export function texts(root) {
 // accessibility tree, so a snapshot gives it a ref; dom.shadow(host, mode) gives it a shadow root; dom.frame() is a
 // child frame's document (its window's top is this one). Runtime.callFunctionOn runs the declaration's text on the
 // node (only the tests build a function from text). dom.onFocus(el) may name where focus goes instead (the page's
-// script); dom.inputs holds the Input.* calls.
+// script); dom.inputs holds the Input.* calls. dom.onMove() is the page's :hover style or script once the mouse has moved.
+// A host's children are assigned to its shadow root's slots by name, as in Chrome: assignedSlot is null for a closed
+// root, and elementFromPoint in a root gives the host for text slotted straight into it.
 export function fakeDom({ url = "https://example.test/page", base = url } = {}) {
   const ids = new Map();   // node -> backendNodeId
   const nodes = new Map(); // backendNodeId -> node
   const roots = [];        // every shadow root, for focus
   const items = [];
-  const dom = { inputs: [], onFocus: null };
+  const dom = { inputs: [], onFocus: null, onMove: null };
   const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
   // a node has no own properties: its data sits behind accessors one step up its prototype chain, as the DOM's does, so
   // a test can lay a page's named items over it as own properties (a form's <input name="action">)
@@ -235,13 +237,21 @@ export function fakeDom({ url = "https://example.test/page", base = url } = {}) 
     Object.defineProperties(proto, Object.getOwnPropertyDescriptors(extra));
     return Object.create(proto);
   }
+  const rootOf = (host) => roots.find((r) => r.host === host) || null;
+  const slotName = (n) => (n.nodeType === 1 && n.getAttribute("slot")) || "";
+  const slotOf = (n) => {
+    const root = n.parentNode && n.parentNode.nodeType === 1 ? rootOf(n.parentNode) : null;
+    return root ? select(root, "slot").find((s) => (s.getAttribute("name") || "") === slotName(n)) || null : null;
+  };
   const NODE = {
+    get assignedSlot() { const s = slotOf(this); return s && s.getRootNode().mode === "open" ? s : null; },
     getRootNode() { let n = this; while (n.parentNode) n = n.parentNode; return n; },
     append(...kids) { for (const k of kids) { k.parentNode = this; this.childNodes.push(k); } },
     get isConnected() { const r = this.getRootNode(); return r.nodeType === 9 ? r === this.ownerDocument : !!(r.host && r.host.isConnected); },
   };
   const ELEMENT = Object.create(NODE, Object.getOwnPropertyDescriptors({
     getAttribute(k) { return has(this.attrs, k) ? this.attrs[k] : null; },
+    assignedNodes() { const r = this.getRootNode(); return r.host ? r.host.childNodes.filter((n) => slotOf(n) === this) : []; },
   }));
   function* walk(n) { for (const c of n.childNodes) if (c.nodeType === 1) { yield c; yield* walk(c); } }
   function select(root, sel) {
@@ -254,7 +264,23 @@ export function fakeDom({ url = "https://example.test/page", base = url } = {}) 
     return found;
   }
   const ROOT = Object.create(NODE, Object.getOwnPropertyDescriptors({
-    elementFromPoint(x, y) { return hit(this, x, y); },
+    elementFromPoint(x, y) {
+      const e = hit(this, x, y);
+      if (e || !this.host) return e;
+      const text = this.host.childNodes.find((n) => n.nodeType === 3 && n.box && slotOf(n));
+      const b = text ? text.box : null;
+      return b && x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3] ? this.host : null;
+    },
+    createRange() {
+      let of = null;
+      return Object.create({
+        selectNodeContents(n) { of = n; },
+        getClientRects() {
+          const rects = of.box ? [Object.create({ left: of.box[0], top: of.box[1], right: of.box[2], bottom: of.box[3] })] : [];
+          return Object.create({ length: rects.length, item: (i) => rects[i] || null });
+        },
+      });
+    },
     querySelector(sel) { return select(this, sel)[0] || null; },
     querySelectorAll(sel) { return select(this, sel); },
   }));
@@ -340,13 +366,21 @@ export function fakeDom({ url = "https://example.test/page", base = url } = {}) 
     ...items.map(([role, name, e], i) => ({ nodeId: String(i + 2), ignored: false, role: { type: "role", value: role },
       name: { type: "computedString", value: name }, parentId: "1", childIds: [], backendDOMNodeId: dom.id(e) })),
   ] });
+  // DOM.describeNode, as Chrome answers it with pierce: closed roots too; children only down to the depth asked, and
+  // childNodeCount says when there are more
+  const described = (n, depth) => {
+    const root = n.nodeType === 1 ? rootOf(n) : null;
+    return { nodeId: 0, backendNodeId: dom.id(n), nodeType: n.nodeType, localName: n.localName || "", childNodeCount: n.childNodes.length,
+      ...(n.nodeType === 11 ? { shadowRootType: n.mode } : {}), ...(root ? { shadowRoots: [described(root, depth)] } : {}),
+      ...(depth !== 0 ? { children: n.childNodes.map((c) => described(c, depth - 1)) } : {}) };
+  };
   // Chrome, as the shared tab's page: the fixed functions run on the DOM above
   dom.answer = (method, params) => {
     if (method === "Accessibility.getFullAXTree") return params && params.depth === 1 ? { nodes: [dom.tree().nodes[0]] } : dom.tree();
     if (method === "DOM.resolveNode") { node(params.backendNodeId); return { object: { type: "object", subtype: "node", objectId: "obj-" + params.backendNodeId } }; }
     if (method === "Runtime.callFunctionOn") {
       const n = node(Number(String(params.objectId).replace(/^obj-/, "")));
-      const args = (params.arguments || []).map((a) => a.value);
+      const args = (params.arguments || []).map((a) => (a.objectId === undefined ? a.value : node(Number(String(a.objectId).replace(/^obj-/, "")))));
       let v;
       try { v = pageFunction(params.functionDeclaration).apply(n, args); } catch (e) { return { exceptionDetails: { text: "Uncaught " + e } }; }
       return { result: { type: typeof v, value: v === undefined ? undefined : JSON.parse(JSON.stringify(v)) } };
@@ -357,6 +391,8 @@ export function fakeDom({ url = "https://example.test/page", base = url } = {}) 
       return { model: { content: [b[0], b[1], b[2], b[1], b[2], b[3], b[0], b[3]], width: b[2] - b[0], height: b[3] - b[1] } };
     }
     if (method === "DOM.focus") { dom.focus(node(params.backendNodeId)); return {}; }
+    if (method === "DOM.describeNode") return { node: described(node(params.backendNodeId), params.depth) };
+    if (method === "Input.dispatchMouseEvent" && params.type === "mouseMoved" && dom.onMove) dom.onMove();
     if (method.startsWith("Input.")) { dom.inputs.push([method, params]); return {}; }
     if (method === "Page.navigate") return { frameId: "MAIN", loaderId: "L2" };
     return {};

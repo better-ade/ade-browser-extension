@@ -11,6 +11,7 @@ const LIST = [
   "Page.enable", "Page.captureScreenshot", "Page.navigate", "Page.getNavigationHistory",
   "Page.navigateToHistoryEntry", "Runtime.callFunctionOn",
   "Page.getFrameTree",   // story BX2: the guard reads the main frame's committed address (read-only)
+  "DOM.describeNode",    // story BX9: the checks find the page's closed shadow roots (read-only)
 ];
 const REFUSED = [
   "Runtime.evaluate", "Runtime.compileScript", "Runtime.runScript", "Page.addScriptToEvaluateOnNewDocument",

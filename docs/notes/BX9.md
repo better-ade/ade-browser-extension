@@ -5,7 +5,7 @@ Story BX9 in ade-brain (ACs 1 to 4 and 6 to 8 here; AC5 and AC7's hub half in th
 - Layout (default): the four fixed functions go in `extension/cdp-policy.js` (`FIXED_FUNCTIONS`, beside BX6's) and the
   checks in `extension/act.js`, not in a new `extension/commands/` folder as the story's sketch has it. The scan test
   fixes the shipped files and allows only `./name.js` imports; a new folder would change that test for no gain.
-- The fixed functions run on the ref's item (`Runtime.callFunctionOn` with its `objectId`; `ALLOWED` is unchanged). Each
+- The fixed functions run on the ref's item (`Runtime.callFunctionOn` with its `objectId`; `ALLOWED` gains `DOM.describeNode` in the fix round, below). Each
   takes the agent's input only as an argument (the click point) and answers a fixed word, or for `clickTarget` an array
   of strings; anything else is refused (fails closed).
   - `inTopDocument()`: `top` when the item's document is the top window's and the item is in it; `gone` when it has
@@ -30,8 +30,8 @@ Story BX9 in ade-brain (ACs 1 to 4 and 6 to 8 here; AC5 and AC7's hub half in th
   - Each function reads the DOM (attributes, `form`, `activeElement`, `shadowRoot`, `elementFromPoint`) only through
     the prototype chain, with a helper that skips an object's own properties: a document's or a form's named items
     (DOM clobbering) can't stand in for what it reads. The window's own `top` and `getComputedStyle` are read as is.
-- Order of calls: click: `DOM.resolveNode`, `inTopDocument`, scroll, box, `hitTest`, `clickTarget`, then the three
-  mouse events. type: `DOM.resolveNode`, `inTopDocument`, `DOM.focus`, `focusKind`, `clickTarget` (only with
+- Order of calls (before the fix round, which adds to it, below): click: `DOM.resolveNode`, `inTopDocument`, scroll,
+  box, `hitTest`, `clickTarget`, then the three mouse events. type: `DOM.resolveNode`, `inTopDocument`, `DOM.focus`, `focusKind`, `clickTarget` (only with
   `submit`), then `Input.insertText` and Enter. press_key Enter: `Accessibility.getFullAXTree` `{depth: 1}`
   (its root names the document's node), `DOM.resolveNode`, `clickTarget`, then the key. select_option:
   `DOM.resolveNode`, `inTopDocument`, `selectOption`.
@@ -48,11 +48,26 @@ Story BX9 in ade-brain (ACs 1 to 4 and 6 to 8 here; AC5 and AC7's hub half in th
     the clicks that open a tab for the same reason.
   - Only Enter is checked. Other keys and printable characters are not (BX6's key table test keeps them as plain key
     events); see the limits.
+- Fix round, after an independent review in Chrome for Testing:
+  - The checks walk the flat tree (what is slotted into a shadow root, to its slot, to the root's host), as a click does.
+    For a bare text slotted into a root Chrome answers the host: `hitTest` then looks for the text whose own box holds
+    the point, and `clickTarget` checks where each text slotted into that host leads.
+  - Closed shadow roots: `DOM.describeNode` (`pierce`, read-only) from the document finds them, and `hitTest`,
+    `clickTarget` and `focusKind` take them as arguments. The trade-off: each click reads the whole tree twice (`type`
+    and Enter once), so that a custom element with a closed root is refused only for what is in it, not for having one.
+    A tree that can't be read in 50 reads, or more than 100 closed roots: "where the act lands could not be checked".
+    Typing where focus is in a closed root stays refused.
+  - A click runs `hitTest` and `clickTarget` again between the move and the press: a `:hover` style may show something.
+  - An empty `target` or `formtarget` is the page's `<base target>`, as Chrome has it.
+  - Order now: `getFullAXTree` `{depth: 1}` and `DOM.describeNode` come before `hitTest` (click) and `focusKind` (type),
+    `DOM.describeNode` before Enter's `clickTarget`, and a click repeats `DOM.describeNode`, `hitTest`, `clickTarget`
+    after `mouseMoved`.
 - Known limits (follow-ups):
-  - An `href` or form action can change between the check and the click, and a page's script can navigate on any
+  - An `href` or form action can change between the last check and the press, or the press and the release, and a page's script can navigate on any
     click or key; BX2's guard still checks the page before the act's next call.
   - The fixed functions run in the page's own world, so the page's scripts can change what they see (`getAttribute`,
-    `elementFromPoint`, `getComputedStyle`).
+    `elementFromPoint`, `getComputedStyle`), and could reach the closed shadow roots passed to them.
+  - An SVG link whose `href` is animated is checked by its attribute, not by the animated address the click follows.
   - A `press_key` of one printable character goes where focus is, unchecked; a secret typed one key at a time escapes
     the hub's check. The ask-first rule is the backstop.
   - An `area` is seen only when `elementFromPoint` gives it; `DOM.resolveNode` objects are not released.

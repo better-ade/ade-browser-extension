@@ -22,7 +22,7 @@ for name in manifest_is_minimal share_attaches_one_tab badge_shows_driving stop_
   late_command_not_run mouse_door_only_left_clicks dialog_at_share_refused same_document_navigation_clears_refs \
   refs_go_on_after_restart fixed_function_needs_an_item \
   click_target_checked enter_and_submit_checked hit_test_before_mouse focus_checked_after_focus recheck_before_input \
-  act_results_fixed_text only_main_frame_refs \
+  flat_tree_checked closed_shadow_checked recheck_after_move act_results_fixed_text only_main_frame_refs \
   pack_builds_zip pack_strips_key pack_refuses_secrets listing_complete privacy_policy_present store_assets_sized; do
   grep -qE "^ok [0-9]+ - $name\$" "$out" || { cat "$out" >&2; fail "no passing extension test named $name"; }
 done
