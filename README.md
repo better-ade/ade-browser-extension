@@ -18,4 +18,4 @@ The hub side (the native messaging host, the socket and the MCP server agents ca
   private key is there. `extension/store/` holds the listing text and pictures, `docs/privacy.md` the privacy policy, and
   `tools/store-pictures/` the script that draws the icons and pictures again. The owner uploads and submits.
 
-Verification: `bash tests/run.sh` (Node.js 20 or newer; gitleaks, when installed, also scans the history).
+Verification: `bash tests/run.sh` (Node.js 20 or newer, Google Chrome and openssl; gitleaks, when installed, also scans the history).

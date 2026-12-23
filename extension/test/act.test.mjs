@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { createBackground } from "../background.js";
 import { ALLOWED, FIXED_FUNCTIONS, checkCdp } from "../cdp-policy.js";
 import { KEYS } from "../act.js";
-import { CHROME_NAV, HUB, WAITING, settle, world } from "./fakes.mjs";
+import { QUICK, CHROME_NAV, HUB, WAITING, settle, world } from "./fakes.mjs";
 
 const H = "Page.getNavigationHistory";
 const F = "Page.getFrameTree";
@@ -68,7 +68,7 @@ function chrome(method, params) {
 function setup(answer = chrome, { session } = {}) {
   const sent = [];
   const w = world({ session, send: (method, params) => { sent.push([method, params]); return answer(method, params, w); } });
-  const bg = createBackground(w.chrome, w.port, { navigator: CHROME_NAV });
+  const bg = createBackground(w.chrome, w.port, { ...QUICK, navigator: CHROME_NAV });
   w.host(WAITING);
   return { w, bg, sent };
 }
@@ -105,7 +105,7 @@ async function shared(answer, opts) {
 // a shared tab whose command calls stay in flight (w.inflight) until the test answers them, and its first snapshot's refs
 async function heldShared() {
   const w = world();
-  const bg = createBackground(w.chrome, w.port, { navigator: CHROME_NAV });
+  const bg = createBackground(w.chrome, w.port, { ...QUICK, navigator: CHROME_NAV });
   w.host(WAITING);
   assert.equal((await bg.share(7, HUB, "projects/a", "K7Q2")).ok, true);
   const id = send(w, "snapshot");
@@ -320,7 +320,7 @@ test("press_key_table_only", async (t) => {
     for (const p of [DOWN, { ...DOWN, modifiers: 0 }, { type: "keyUp", key: "v" }, {}]) assert.doesNotThrow(() => checkCdp(KEY, p), JSON.stringify(p));
     // end to end: such a call never reaches Chrome
     const w2 = world({ send: () => ({}) });
-    const bg2 = createBackground(w2.chrome, w2.port, { navigator: CHROME_NAV, commands: Object.freeze({ raw: (ctx, a) => ctx.cdp(a.method, a.params) }) });
+    const bg2 = createBackground(w2.chrome, w2.port, { ...QUICK, navigator: CHROME_NAV, commands: Object.freeze({ raw: (ctx, a) => ctx.cdp(a.method, a.params) }) });
     w2.host(WAITING);
     await bg2.share(7, HUB, "projects/a", "K7Q2");
     for (const p of bad) {
@@ -477,7 +477,7 @@ test("navigation_clears_refs", async (t) => {
   await t.test("a tab whose events can't be turned on is not shared", async () => {
     const w = world();
     w.enableError = "Not allowed";
-    const bg = createBackground(w.chrome, w.port, { navigator: CHROME_NAV });
+    const bg = createBackground(w.chrome, w.port, { ...QUICK, navigator: CHROME_NAV });
     w.host(WAITING);
     assert.deepEqual(await bg.share(7, HUB, "projects/a", "K7Q2"), { ok: false, error: "the tab was not shared: Not allowed" });
     assert.deepEqual(w.calls("detach"), [["detach", 7]]);
@@ -533,7 +533,7 @@ test("navigation_clears_refs", async (t) => {
       "Page.navigatedWithinDocument"]) {
       assert.throws(() => checkCdp(m, {}), /^Error: not allowed/, m);
     }
-    assert.equal(ALLOWED.length, 16, "the sent list is BX2's and story BX9's DOM.describeNode");
+    assert.equal(ALLOWED.length, 18, "the sent list is BX2's, story BX9's DOM.describeNode and story BX12's two Network calls");
   });
 });
 
@@ -641,7 +641,7 @@ function clocked({ held = false, answer = chrome, commands } = {}) {
   const timers = [];
   const w = world({ send: held ? null : (method, params) => { sent.push([method, params]); return answer(method, params, w); } });
   const bg = createBackground(w.chrome, w.port, { navigator: CHROME_NAV, commands, now: () => clock.ms,
-    setTimeout: (f, ms) => { const timer = { f, ms, cleared: false }; timers.push(timer); return timer; },
+    setTimeout: (f, ms) => { if (ms === 100) return void setImmediate(f); const timer = { f, ms, cleared: false }; timers.push(timer); return timer; },
     clearTimeout: (timer) => { if (timer) timer.cleared = true; } });
   w.host(WAITING);
   return { w, bg, sent, clock, timers };
@@ -777,7 +777,7 @@ test("mouse_door_only_left_clicks", async (t) => {
   });
   await t.test("end to end: such an event never reaches Chrome", async () => {
     const w = world({ send: () => ({}) });
-    const bg = createBackground(w.chrome, w.port, { navigator: CHROME_NAV, commands: RAW });
+    const bg = createBackground(w.chrome, w.port, { ...QUICK, navigator: CHROME_NAV, commands: RAW });
     w.host(WAITING);
     assert.equal((await bg.share(7, HUB, "projects/a", "K7Q2")).ok, true);
     for (const p of bad) {
@@ -974,7 +974,7 @@ test("fixed_function_needs_an_item", async (t) => {
   });
   await t.test("end to end: such a call never reaches Chrome, and act.js's own calls still run", async () => {
     const w = world({ send: () => ({}) });
-    const bg = createBackground(w.chrome, w.port, { navigator: CHROME_NAV, commands: RAW });
+    const bg = createBackground(w.chrome, w.port, { ...QUICK, navigator: CHROME_NAV, commands: RAW });
     w.host(WAITING);
     assert.equal((await bg.share(7, HUB, "projects/a", "K7Q2")).ok, true);
     for (const params of [{ functionDeclaration: FIXED_FUNCTIONS.focusKind, executionContextId: 1 },

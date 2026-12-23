@@ -62,7 +62,7 @@ Story BX9 in ade-brain (ACs 1 to 4 and 6 to 8 here; AC5 and AC7's hub half in th
   - Order now: `getFullAXTree` `{depth: 1}` and `DOM.describeNode` come before `hitTest` (click) and `focusKind` (type),
     `DOM.describeNode` before Enter's `clickTarget`, and a click repeats `DOM.describeNode`, `hitTest`, `clickTarget`
     after `mouseMoved`.
-- Known limits (follow-ups):
+- Known limits (follow-ups; since story BX12 the browser blocks what the first, third and Space limits let through, see BX12.md):
   - An `href` or form action can change between the last check and the press, or the press and the release, and a page's script can navigate on any
     click or key; BX2's guard still checks the page before the act's next call.
   - The fixed functions run in the page's own world, so the page's scripts can change what they see (`getAttribute`,

@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createBackground } from "../background.js";
 import { FIXED_FUNCTIONS } from "../cdp-policy.js";
-import { CHROME_NAV, HUB, WAITING, fakeDom, settle, world } from "./fakes.mjs";
+import { QUICK, CHROME_NAV, HUB, WAITING, fakeDom, settle, world } from "./fakes.mjs";
 
 const CALL = "Runtime.callFunctionOn";
 const MOUSE = "Input.dispatchMouseEvent";
@@ -35,7 +35,7 @@ const OK = (value) => ({ result: { type: typeof value, value } });
 function setup(answer) {
   const sent = [];
   const w = world({ send: (method, params) => { sent.push([method, params]); return answer(method, params, w); } });
-  const bg = createBackground(w.chrome, w.port, { navigator: CHROME_NAV });
+  const bg = createBackground(w.chrome, w.port, { ...QUICK, navigator: CHROME_NAV });
   w.host(WAITING);
   return { w, bg, sent };
 }

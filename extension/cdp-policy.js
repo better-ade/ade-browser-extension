@@ -5,7 +5,7 @@ export const ALLOWED = Object.freeze([
   "Accessibility.getFullAXTree", "DOM.getBoxModel", "DOM.scrollIntoViewIfNeeded", "DOM.focus", "DOM.resolveNode",
   "Input.dispatchMouseEvent", "Input.dispatchKeyEvent", "Input.insertText",
   "Page.enable", "Page.captureScreenshot", "Page.navigate", "Page.getNavigationHistory",
-  "Page.navigateToHistoryEntry", "Runtime.callFunctionOn", "Page.getFrameTree", "DOM.describeNode",
+  "Page.navigateToHistoryEntry", "Network.enable", "Network.setBypassServiceWorker", "Runtime.callFunctionOn", "Page.getFrameTree", "DOM.describeNode",
 ]);
 
 // story BX6: run in the page on the item a ref names (`this`), with nothing joined into their text. selectOption takes the
@@ -298,6 +298,15 @@ export function checkCdp(method, params) {
     throw new Error("not allowed: Input.dispatchKeyEvent with commands or modifiers");
   }
   // story BX2: navigate only to an http or https page; javascript:, data:, file: and chrome: never reach Chrome
+  // story BX12: a site's own service worker could answer a page load past the gate's rules, so it is bypassed: only ever
+  // switched on. Chrome bypasses only with the Network domain on; its buffers are zero, so no body can be kept
+  if (method === "Network.enable" && !(params && typeof params === "object" && Object.keys(params).length === 3
+    && params.maxTotalBufferSize === 0 && params.maxResourceBufferSize === 0 && params.maxPostDataSize === 0)) {
+    throw new Error("not allowed: Network.enable with buffers");
+  }
+  if (method === "Network.setBypassServiceWorker" && !(params && typeof params === "object" && Object.keys(params).length === 1 && params.bypass === true)) {
+    throw new Error("not allowed: Network.setBypassServiceWorker with anything but bypass: true");
+  }
   if (method === "Page.navigate") {
     const url = params && typeof params === "object" ? params.url : undefined;
     let protocol = null;

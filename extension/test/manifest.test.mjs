@@ -23,8 +23,8 @@ test("manifest_is_minimal", () => {
   const m = JSON.parse(readFileSync(path.join(EXT, "manifest.json"), "utf8"));
   assert.equal(m.manifest_version, 3);
   assert.equal(m.name, "ADE Browser");
-  assert.equal(m.permissions.length, 5, "exactly five permissions");
-  assert.deepEqual([...m.permissions].sort(), ["activeTab", "debugger", "idle", "nativeMessaging", "storage"]);
+  assert.equal(m.permissions.length, 6, "exactly six permissions");
+  assert.deepEqual([...m.permissions].sort(), ["activeTab", "debugger", "declarativeNetRequest", "idle", "nativeMessaging", "storage"]);
   for (const k of ["host_permissions", "content_scripts", "externally_connectable", "update_url",
     "optional_permissions", "optional_host_permissions", "web_accessible_resources", "content_security_policy"]) {
     assert.ok(!Object.prototype.hasOwnProperty.call(m, k), "the manifest has no " + k);
