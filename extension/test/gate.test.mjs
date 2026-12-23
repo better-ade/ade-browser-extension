@@ -347,6 +347,8 @@ test("gate_words", async (t) => {
     assert.match(listing, /While a tab is shared, it can open only those sites\. Stop the share to go elsewhere\./);
     assert.match(listing, /### declarativeNetRequest To keep the shared tab on the sites you allowed\./);
     assert.match(privacy, /While you share a tab, it can open only the sites you allowed/);
+    // A tab open before the act is not held, so both texts say so.
+    for (const text of [listing, privacy]) assert.match(text, /A tab that was already open is not held, even one the shared page opened/);
     assert.match(privacy, /new tabs are held to the same list/);
     for (const text of [listing, privacy]) assert.doesNotMatch(text, /the share pauses/);
     const model = popupModel({ shared: { folder: "projects/a", hub: HUB, origin: O, sites: [O], paused: false } });

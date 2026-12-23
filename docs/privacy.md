@@ -49,6 +49,8 @@ agent acts, new tabs are held to the same list, and a tab the shared page opens 
 This is about what the tab opens, not every byte that leaves it:
 - A page you allowed still loads its own images, scripts and frames, from any site, as it does without ADE Browser.
 - A link can still open another site inside a frame of the page.
+- A tab that was already open is not held, even one the shared page opened. If the page still controls that tab, a
+  click by your agent can send it to another site.
 - If the shared page opens a new tab on a site that has a service worker, that worker can still make one request before
   the tab is closed.
 - The browser may connect to a site before the block stops the request. The site then sees a connection, not the page's

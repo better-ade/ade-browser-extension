@@ -20,7 +20,8 @@ It works only in a tab you share:
 - When your agent needs a browser, it asks for a tab and shows a short code. Open ADE Browser's popup on the tab, check
   the code, and share it.
 - You allow each site for each folder. While a tab is shared, it can open only those sites. Stop the share to go
-  elsewhere.
+  elsewhere. A tab that was already open is not held, even one the shared page opened: a click can send that one to
+  another site.
 - While a tab is shared, the button's badge reads ADE and the browser shows its "started debugging this browser" bar.
 - Stop in the popup ends the share at once. So do closing the tab, Cancel on the browser's bar and locking the screen.
   Five idle minutes end it too.
@@ -73,7 +74,7 @@ while you are away.
 To keep the shared tab on the sites you allowed. While you share a tab, the browser blocks that tab from opening any
 other site. For a few seconds after your agent acts, new tabs are held to the same list. The rules are removed when the
 share ends. They do not stop a page's own images, frames and scripts, or one request that a site's service worker makes
-for a new tab, which is then closed.
+for a new tab, which is then closed. A tab that was already open is not held, even one the shared page opened.
 
 ## Remote code
 No. All of ADE Browser's code is in the package. It loads no code from elsewhere and runs no code it is sent.
