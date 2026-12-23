@@ -1,10 +1,26 @@
 // story BX6: the act commands an agent may name (background.js runs them under BX1's Stop and BX2's guard). Each answers
 // fixed text, never what the page wrote. ctx.node(ref) gives the DOM node a ref from the latest snapshot names, or refuses
 // the ref as stale; ctx.cdp goes through the one CDP door.
+// Story BX9: each act first checks where it lands, with the extension's own fixed functions (cdp-policy.js): the item is
+// in the main frame, nothing covers it, every link or form address the click or Enter may follow stays in the tab and on
+// the folder's list (ctx.allowed), and the field focus went to takes no secret. Once its checks pass, an act calls
+// ctx.checked(): a main-frame navigation from then on refuses its next call. An answer that is not the check's: refused.
 import { FIXED_FUNCTIONS } from "./cdp-policy.js";
 
 const NOT_VISIBLE = "that item is not visible; take a new snapshot";
 const PASSWORD = "the person types passwords";
+const FIELD = "the field could not be checked";
+const LEAVES = "that link leaves the allowed sites";
+const NEW_TAB = "that link opens another tab";
+const COVERED = "something else covers that item";
+const OTHER_FRAME = "that is in another frame; the extension acts in the main frame only";
+const SECRET_FIELD = "that field takes a secret; the person types it";
+const MOVED = "the focus moved away from that item; take a new snapshot";
+const UNCHECKED = "where the act lands could not be checked";
+const FOCUS = Object.freeze({ password: PASSWORD, "secret-field": SECRET_FIELD, "other-frame": OTHER_FRAME, moved: MOVED });
+// a link or form target that keeps the act in the shared tab (the extension acts in the main frame only)
+const SAME_TAB = Object.freeze(["", "_self", "_top", "_parent"]);
+const MAX_ADDRESSES = 100;
 const MAX_TEXT = 10000;
 const MAX_URL = 8192;
 const MAX_VALUES = 100;
@@ -52,6 +68,53 @@ function answered(r) {
   return typeof v === "string" ? v : undefined;
 }
 
+// story BX9: one of the checks, run on the item (the click point its only input); its answer, any value, or undefined
+// when it threw or Chrome refused it
+async function check(ctx, objectId, name, at) {
+  const params = { objectId, functionDeclaration: FIXED_FUNCTIONS[name], returnByValue: true };
+  if (at) params.arguments = [{ value: at.x }, { value: at.y }];
+  let r = null;
+  try { r = await ctx.cdp("Runtime.callFunctionOn", params); } catch (e) { return undefined; }
+  if (!r || typeof r !== "object" || r.exceptionDetails !== undefined) return undefined;
+  return r.result && typeof r.result === "object" ? r.result.value : undefined;
+}
+
+// the item is in the main frame's document, before anything is done to it
+async function inMainFrame(ctx, objectId) {
+  const where = await check(ctx, objectId, "inTopDocument");
+  if (where === "top") return;
+  if (where === "gone") throw new Error(NOT_VISIBLE);
+  throw new Error(where === "other" ? OTHER_FRAME : UNCHECKED);
+}
+
+// what is at the click's point is the item, or inside it
+async function nothingCovers(ctx, objectId, at) {
+  const hit = await check(ctx, objectId, "hitTest", at);
+  if (hit === "ok") return;
+  throw new Error(hit === "covered" || hit === "frame" ? COVERED : UNCHECKED);
+}
+
+// every address a click at the point (or Enter where focus is, with no point) may follow: in this tab, and resolved
+// here, against the page's base, to an http or https site on the folder's list
+async function landsOnList(ctx, objectId, at) {
+  const v = await check(ctx, objectId, "clickTarget", at);
+  if (v === "none") return;
+  if (v === "frame") throw new Error(OTHER_FRAME);
+  if (!Array.isArray(v) || v[0] !== "go" || v.length < 4 || v.length % 2 !== 0 || v.length > 2 + 2 * MAX_ADDRESSES
+    || !v.every((x) => typeof x === "string")) {
+    throw new Error(UNCHECKED);
+  }
+  for (let i = 2; i < v.length; i += 2) {
+    if (!SAME_TAB.includes(v[i + 1].toLowerCase())) throw new Error(NEW_TAB);
+    let url = null;
+    try { url = new URL(v[i], v[1]).href; } catch (e) { url = null; }
+    if (url === null) throw new Error(LEAVES);
+    let listed = false;
+    try { listed = await ctx.allowed(url); } catch (e) { throw new Error(UNCHECKED); }
+    if (listed !== true) throw new Error(LEAVES);
+  }
+}
+
 // a failed call here means the node has gone or has no layout: the item is not there to act on (background.js answers
 // a Stop, a dialog, a stale ref or a changed page instead, when one of those is why)
 async function objectOf(ctx, node) {
@@ -62,14 +125,20 @@ async function objectOf(ctx, node) {
   return id;
 }
 
-// into view, its box, then move, press and release at its centre; no box, no event
+// in the main frame, into view, its box, nothing over its centre, where it leads; then move, press and release at its
+// centre; no box, no event
 async function click(ctx, args) {
   const node = ctx.node(argsOf(args).ref);
+  const objectId = await objectOf(ctx, node);
+  await inMainFrame(ctx, objectId);
   try { await ctx.cdp("DOM.scrollIntoViewIfNeeded", { backendNodeId: node }); } catch (e) { throw new Error(NOT_VISIBLE); }
   let box = null;
   try { box = await ctx.cdp("DOM.getBoxModel", { backendNodeId: node }); } catch (e) { box = null; }
   const at = centreOf(box);
   if (!at) throw new Error(NOT_VISIBLE);
+  await nothingCovers(ctx, objectId, at);
+  await landsOnList(ctx, objectId, at);
+  ctx.checked();
   const { x, y } = at;
   await ctx.cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "none", buttons: 0 });
   await ctx.cdp("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 });
@@ -77,21 +146,37 @@ async function click(ctx, args) {
   return "clicked";
 }
 
-// focus, the password check, the text, then Enter if asked; a password field gets nothing
+// in the main frame, focus, then where focus went (no password or secret field, not moved away), where Enter leads if
+// asked; then the text, then Enter. A field that fails gets nothing
 async function type(ctx, args) {
   const { ref, text, submit } = argsOf(args);
   if (typeof text !== "string" || text.length > MAX_TEXT) throw new Error("type takes a text of at most 10,000 characters");
   if (submit !== undefined && typeof submit !== "boolean") throw new Error("submit is true or false");
   const node = ctx.node(ref);
   const objectId = await objectOf(ctx, node);
-  await ctx.cdp("DOM.focus", { backendNodeId: node });
-  const check = answered(await ctx.cdp("Runtime.callFunctionOn",
-    { objectId, functionDeclaration: FIXED_FUNCTIONS.isPassword, returnByValue: true }));
-  if (check === "password") throw new Error(PASSWORD);
-  if (check !== "ok") throw new Error("the field could not be checked");
+  await inMainFrame(ctx, objectId);
+  try { await ctx.cdp("DOM.focus", { backendNodeId: node }); } catch (e) { throw new Error(FIELD); }
+  const kind = await check(ctx, objectId, "focusKind");
+  if (kind !== "ok") throw new Error(typeof kind === "string" && Object.prototype.hasOwnProperty.call(FOCUS, kind) ? FOCUS[kind] : FIELD);
+  if (submit === true) await landsOnList(ctx, objectId);
+  ctx.checked();
   await ctx.cdp("Input.insertText", { text });
   if (submit === true) await sendKey(ctx, KEYS.Enter);
   return "typed";
+}
+
+// story BX9: before Enter, where focus is leads only to listed sites; the accessibility tree's root names the document
+async function enterLandsOnList(ctx) {
+  let tree = null;
+  try { tree = await ctx.cdp("Accessibility.getFullAXTree", { depth: 1 }); } catch (e) { tree = null; }
+  const all = tree && typeof tree === "object" && Array.isArray(tree.nodes) ? tree.nodes : [];
+  const root = all.find((n) => n && typeof n === "object" && n.parentId === undefined);
+  const doc = root ? root.backendDOMNodeId : undefined;
+  if (!Number.isInteger(doc)) throw new Error(UNCHECKED);
+  let objectId = null;
+  try { objectId = await objectOf(ctx, doc); } catch (e) { throw new Error(UNCHECKED); }
+  await landsOnList(ctx, objectId);
+  ctx.checked();
 }
 
 async function press_key(ctx, args) {
@@ -100,6 +185,7 @@ async function press_key(ctx, args) {
   if (typeof name === "string" && Object.prototype.hasOwnProperty.call(KEYS, name)) k = KEYS[name];
   else if (typeof name === "string" && PRINTABLE.test(name)) k = { key: name, text: name };
   if (!k) throw new Error(ONE_KEY);
+  if (name === "Enter") await enterLandsOnList(ctx);
   if (k.code === undefined) {   // a printable character: its text on key down, nothing else
     await ctx.cdp("Input.dispatchKeyEvent", { type: "keyDown", key: name, text: name });
     await ctx.cdp("Input.dispatchKeyEvent", { type: "keyUp", key: name });
@@ -121,6 +207,7 @@ async function select_option(ctx, args) {
   }
   const node = ctx.node(ref);
   const objectId = await objectOf(ctx, node);
+  await inMainFrame(ctx, objectId);
   const code = answered(await ctx.cdp("Runtime.callFunctionOn",
     { objectId, functionDeclaration: FIXED_FUNCTIONS.selectOption, arguments: [{ value: values }], returnByValue: true }));
   if (code === "selected") return "selected";

@@ -18,5 +18,9 @@
   plain left click's move, press or release; a tab whose page shows a dialog when shared is not shared; a same-page
   navigation makes refs stale; refs count on across a service-worker restart; the fixed functions run on an item only
   (story BX6a).
+- An act checks where it lands: a click checks that nothing covers the item and that its link or form goes to an
+  allowed site in this tab; `type` checks where focus went (no password or secret field) and, with submit, where the
+  form goes; Enter checks the form; every ref act refuses an item in another frame; a navigation after the checks
+  refuses the act; Chrome's own errors answer fixed text (story BX9).
 - `bin/pack` writes the Chrome Web Store zip (Brave installs from the same store). The listing, the privacy policy, the
   icons and the store pictures are in the repo (story BX11).

@@ -209,3 +209,157 @@ export function texts(root) {
   (function walk(e) { if (!e.children || !e.children.length) out.push(e.textContent); else e.children.forEach(walk); })(root);
   return out;
 }
+
+// story BX9: a small DOM the extension's fixed functions run against, and Chrome's answers for an act's calls on it.
+// dom.add(parent, name, attrs, props) appends an element (props.box = [x0, y0, x1, y1] gives it a box: the top one at a
+// point, the last in tree order, is what elementFromPoint finds); dom.item(role, name, el) puts it in the
+// accessibility tree, so a snapshot gives it a ref; dom.shadow(host, mode) gives it a shadow root; dom.frame() is a
+// child frame's document (its window's top is this one). Runtime.callFunctionOn runs the declaration's text on the
+// node (only the tests build a function from text). dom.onFocus(el) may name where focus goes instead (the page's
+// script); dom.inputs holds the Input.* calls.
+export function fakeDom({ url = "https://example.test/page", base = url } = {}) {
+  const ids = new Map();   // node -> backendNodeId
+  const nodes = new Map(); // backendNodeId -> node
+  const roots = [];        // every shadow root, for focus
+  const items = [];
+  const dom = { inputs: [], onFocus: null };
+  const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+  // a node has no own properties: its data sits behind accessors one step up its prototype chain, as the DOM's does, so
+  // a test can lay a page's named items over it as own properties (a form's <input name="action">)
+  function make(kind, data, extra = {}) {
+    const store = { ...data };
+    const proto = Object.create(kind);
+    for (const k of Object.keys(store)) {
+      Object.defineProperty(proto, k, { configurable: true, enumerable: true, get() { return store[k]; }, set(v) { store[k] = v; } });
+    }
+    Object.defineProperties(proto, Object.getOwnPropertyDescriptors(extra));
+    return Object.create(proto);
+  }
+  const NODE = {
+    getRootNode() { let n = this; while (n.parentNode) n = n.parentNode; return n; },
+    append(...kids) { for (const k of kids) { k.parentNode = this; this.childNodes.push(k); } },
+    get isConnected() { const r = this.getRootNode(); return r.nodeType === 9 ? r === this.ownerDocument : !!(r.host && r.host.isConnected); },
+  };
+  const ELEMENT = Object.create(NODE, Object.getOwnPropertyDescriptors({
+    getAttribute(k) { return has(this.attrs, k) ? this.attrs[k] : null; },
+  }));
+  function* walk(n) { for (const c of n.childNodes) if (c.nodeType === 1) { yield c; yield* walk(c); } }
+  function select(root, sel) {
+    const parts = sel.split(",").map((x) => x.trim().match(/^([a-z]+)(?:\[([a-z]+)\])?$/));
+    return [...walk(root)].filter((e) => parts.some((m) => m && m[1] === e.localName && (!m[2] || e.getAttribute(m[2]) !== null)));
+  }
+  function hit(root, x, y) {
+    let found = null;
+    for (const e of walk(root)) if (e.box && x >= e.box[0] && x <= e.box[2] && y >= e.box[1] && y <= e.box[3]) found = e;
+    return found;
+  }
+  const ROOT = Object.create(NODE, Object.getOwnPropertyDescriptors({
+    elementFromPoint(x, y) { return hit(this, x, y); },
+    querySelector(sel) { return select(this, sel)[0] || null; },
+    querySelectorAll(sel) { return select(this, sel); },
+  }));
+  function makeDoc(u, b, top) {
+    const view = { getComputedStyle: (e) => ({ getPropertyValue: (k) => (e.style && e.style[k]) || "" }) };
+    view.top = top ? top.defaultView : view;
+    const doc = make(ROOT, { nodeType: 9, URL: u, baseURI: b, parentNode: null, childNodes: [], activeElement: null, defaultView: view,
+      documentElement: null, body: null });
+    doc.documentElement = el(doc, "html");
+    doc.documentElement.parentNode = doc;
+    doc.childNodes.push(doc.documentElement);
+    doc.body = el(doc, "body");
+    doc.documentElement.append(doc.body);
+    doc.activeElement = doc.body;
+    return doc;
+  }
+  function el(doc, localName, attrs = {}, props = {}) {
+    let type;    // the type property, as the page may set it
+    let owner;   // the form property, when set
+    const extra = {
+      get type() {
+        if (type !== undefined) return type;
+        const t = (this.getAttribute("type") || "").toLowerCase();
+        if (localName === "input") return t || "text";
+        if (localName === "button") return ["submit", "reset", "button"].includes(t) ? t : "submit";
+        return undefined;
+      },
+      set type(v) { type = v; },
+      get isContentEditable() { return has(this.attrs, "contenteditable"); },
+    };
+    if (["input", "button", "select", "textarea"].includes(localName)) {
+      Object.defineProperties(extra, Object.getOwnPropertyDescriptors({
+        get form() { if (owner !== undefined) return owner; for (let n = this.parentNode; n; n = n.parentNode) if (n.localName === "form") return n; return null; },
+        set form(v) { owner = v; },
+      }));
+    }
+    if (localName === "label") {
+      Object.defineProperties(extra, Object.getOwnPropertyDescriptors({
+        get control() {
+          const f = this.getAttribute("for");
+          const pool = f === null ? [...walk(this)] : [...walk(this.getRootNode())].filter((x) => x.getAttribute("id") === f);
+          return pool.find((x) => ["input", "button", "select", "textarea"].includes(x.localName)) || null;
+        },
+      }));
+    }
+    const e = make(ELEMENT, { nodeType: 1, localName, tagName: localName.toUpperCase(), attrs: { ...attrs }, parentNode: null, childNodes: [],
+      ownerDocument: doc, shadowRoot: null, style: {} }, extra);
+    for (const [k, v] of Object.entries(props)) {
+      if (k in e) e[k] = v; else Object.defineProperty(e, k, { configurable: true, enumerable: true, writable: true, value: v });
+    }
+    return e;
+  }
+  dom.doc = makeDoc(url, base, null);
+  dom.body = dom.doc.body;
+  dom.el = (name, attrs, props) => el(dom.doc, name, attrs, props);
+  dom.add = (parent, name, attrs, props) => { const e = el(parent.nodeType === 9 ? parent : parent.ownerDocument, name, attrs, props); parent.append(e); return e; };
+  dom.text = (parent, props = {}) => {
+    const t = make(NODE, { nodeType: 3, parentNode: null, childNodes: [], ownerDocument: parent.ownerDocument, ...props });
+    parent.append(t);
+    return t;
+  };
+  dom.item = (role, name, e) => { items.push([role, name, e]); return e; };
+  dom.shadow = (host, mode = "open") => {
+    const root = make(ROOT, { nodeType: 11, host, mode, parentNode: null, childNodes: [], activeElement: null, ownerDocument: host.ownerDocument });
+    host.shadowRoot = mode === "open" ? root : null;
+    roots.push(root);
+    return root;
+  };
+  dom.frame = (u = "https://example.test/frame") => makeDoc(u, u, dom.doc);
+  dom.id = (n) => { if (!ids.has(n)) { const id = 100 + ids.size; ids.set(n, id); nodes.set(id, n); } return ids.get(n); };
+  dom.focus = (target) => {
+    const moved = dom.onFocus ? dom.onFocus(target) : null;
+    let e = moved || target;
+    for (const r of roots) r.activeElement = null;
+    for (let r = e.getRootNode(); r.nodeType === 11; r = e.getRootNode()) { r.activeElement = e; e = r.host; }
+    if (e.nodeType === 1) e.ownerDocument.activeElement = e;
+  };
+  const node = (id) => { if (!nodes.has(id)) throw new Error("No node with given id found"); return nodes.get(id); };
+  const pageFunction = (src) => new Function("return (" + src + ")")();
+  dom.tree = () => ({ nodes: [
+    { nodeId: "1", ignored: false, role: { type: "role", value: "RootWebArea" }, name: { type: "computedString", value: "a page" },
+      childIds: items.map((_, i) => String(i + 2)), backendDOMNodeId: dom.id(dom.doc), frameId: "MAIN" },
+    ...items.map(([role, name, e], i) => ({ nodeId: String(i + 2), ignored: false, role: { type: "role", value: role },
+      name: { type: "computedString", value: name }, parentId: "1", childIds: [], backendDOMNodeId: dom.id(e) })),
+  ] });
+  // Chrome, as the shared tab's page: the fixed functions run on the DOM above
+  dom.answer = (method, params) => {
+    if (method === "Accessibility.getFullAXTree") return params && params.depth === 1 ? { nodes: [dom.tree().nodes[0]] } : dom.tree();
+    if (method === "DOM.resolveNode") { node(params.backendNodeId); return { object: { type: "object", subtype: "node", objectId: "obj-" + params.backendNodeId } }; }
+    if (method === "Runtime.callFunctionOn") {
+      const n = node(Number(String(params.objectId).replace(/^obj-/, "")));
+      const args = (params.arguments || []).map((a) => a.value);
+      let v;
+      try { v = pageFunction(params.functionDeclaration).apply(n, args); } catch (e) { return { exceptionDetails: { text: "Uncaught " + e } }; }
+      return { result: { type: typeof v, value: v === undefined ? undefined : JSON.parse(JSON.stringify(v)) } };
+    }
+    if (method === "DOM.getBoxModel") {
+      const b = node(params.backendNodeId).box;
+      if (!b) throw new Error("Could not compute box model.");
+      return { model: { content: [b[0], b[1], b[2], b[1], b[2], b[3], b[0], b[3]], width: b[2] - b[0], height: b[3] - b[1] } };
+    }
+    if (method === "DOM.focus") { dom.focus(node(params.backendNodeId)); return {}; }
+    if (method.startsWith("Input.")) { dom.inputs.push([method, params]); return {}; }
+    if (method === "Page.navigate") return { frameId: "MAIN", loaderId: "L2" };
+    return {};
+  };
+  return dom;
+}
