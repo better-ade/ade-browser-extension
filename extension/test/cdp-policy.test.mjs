@@ -11,7 +11,10 @@ const LIST = [
   "Page.enable", "Page.captureScreenshot", "Page.navigate", "Page.getNavigationHistory",
   "Page.navigateToHistoryEntry", "Runtime.callFunctionOn",
   "Page.getFrameTree",   // story BX2: the guard reads the main frame's committed address (read-only)
+  "DOM.describeNode",    // story BX9: the checks find the page's closed shadow roots (read-only)
+  "Network.enable", "Network.setBypassServiceWorker",   // story BX12: a shared tab's page loads skip service workers
 ];
+const NETWORK = { maxTotalBufferSize: 0, maxResourceBufferSize: 0, maxPostDataSize: 0 };   // story BX12: nothing kept
 const REFUSED = [
   "Runtime.evaluate", "Runtime.compileScript", "Runtime.runScript", "Page.addScriptToEvaluateOnNewDocument",
   "Fetch.enable", "Fetch.fulfillRequest", "Fetch.continueRequest", "Network.getCookies", "Network.getAllCookies",
@@ -30,9 +33,18 @@ test("cdp_policy_allowlist", async (t) => {
     assert.throws(() => { FIXED_FUNCTIONS.mine = "function () {}"; }, TypeError);
     // Page.navigate needs an http or https url (story BX2, navigate_target_checked); a mouse event a plain left click's
     // part (story BX6a, mouse_door_only_left_clicks)
-    const valid = { "Page.navigate": { url: "https://example.test/" }, "Input.dispatchMouseEvent": { type: "mouseMoved", x: 1, y: 1, button: "none" } };
+    const valid = { "Page.navigate": { url: "https://example.test/" }, "Input.dispatchMouseEvent": { type: "mouseMoved", x: 1, y: 1, button: "none" },
+      "Network.enable": NETWORK, "Network.setBypassServiceWorker": { bypass: true } };
     for (const m of LIST.filter((m) => m !== "Runtime.callFunctionOn")) {
       assert.doesNotThrow(() => checkCdp(m, valid[m] || {}), m);
+    }
+  });
+  await t.test("service workers are only ever bypassed, and Network is on only with no buffers", () => {
+    for (const p of [undefined, null, {}, { bypass: false }, { bypass: 1 }, { bypass: true, more: 1 }]) {
+      assert.throws(() => checkCdp("Network.setBypassServiceWorker", p), /^Error: not allowed/, JSON.stringify(p));
+    }
+    for (const p of [undefined, null, {}, { ...NETWORK, maxPostDataSize: 1 }, { ...NETWORK, reportDirectSocketTraffic: true }]) {
+      assert.throws(() => checkCdp("Network.enable", p), /^Error: not allowed/, JSON.stringify(p));
     }
   });
   await t.test("everything else is refused", () => {

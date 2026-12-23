@@ -5,9 +5,11 @@
 // command waits on a blocked page). Story BX6a: no command runs late, a dialog open at share is seen, a same-document
 // navigation clears the refs too, and refs count on across a worker restart. Story BX9: an act checks where it lands
 // (act.js); once its checks pass, a main-frame navigation refuses its next call, and Chrome's own error on any of its
-// calls answers fixed text. The wire contract with the native host is in .ade/context/browser-extension.md.
+// calls answers fixed text. Story BX12: the browser holds the shared tab, and the tabs an act opens, to the folder's list
+// (gate.js); a tab stopped there goes back one page, and the agent is told. The wire contract with the native host is in .ade/context/browser-extension.md.
 import { ACT_COMMANDS } from "./act.js";
 import { checkCdp } from "./cdp-policy.js";
+import { createGate } from "./gate.js";
 import { READ_COMMANDS } from "./read.js";
 import { createSites, originOf } from "./sites.js";
 
@@ -54,6 +56,15 @@ const RECHECK = "the page changed; take a new snapshot";
 const REFUSED = "the browser refused that act; take a new snapshot";
 const DIALOG_AT_SHARE = "the page shows a dialog; close it and share again";
 const PROBE_MS = 2000;
+// story BX12: the answer when the gate stopped a page load, and the waits: after an act, for a move to begin (Chrome can
+// acknowledge the input first) and then to land; for the page gone back to; between tries of a call Chrome refused. A page
+// that leaves again within AGAIN_MS is not gone back to twice
+const LEFT = "that would have left the allowed sites";
+const BEGIN_MS = 100;
+const MOVE_MS = 500;
+const BACK_MS = 2000;
+const RETRY_MS = 100;
+const AGAIN_MS = 5000;
 
 function deferred() {
   let resolve;
@@ -109,17 +120,20 @@ function cleanEntries(list) {
 
 export function createBackground(chrome, port, opts = {}) {
   const commands = opts.commands || COMMANDS;
+  const acts = opts.acts || ACT_COMMANDS;
   // story BX6a: a monotonic clock (ms) and the timer for the share's check; the tests pass their own
   const now = opts.now || (() => performance.now());
   const setTimer = opts.setTimeout || ((f, ms) => setTimeout(f, ms));
   const clearTimer = opts.clearTimeout || ((timer) => clearTimeout(timer));
-  // { tabId, folder, hub, hubName, code, ready, origin, reads, turn, refs, gen, mainFrame, dialog, opened } or null
+  // { tabId, folder, hub, hubName, code, ready, origin, reads, turn, refs, gen, mainFrame, dialog, opened,
+  // move, landed, back, backAt, left } or null
   let shared = null;
   let lastRef = 0;            // refs count on across shares for the worker's life (story BX6): none is handed out twice
   let ended = null;           // why the last share ended (null: never shared)
   let waiting = [];           // [{ folder, hub, hubName, code }] from the host
   const pending = new Map();  // command id -> the share it runs in
   const sites = createSites(chrome.storage.local);
+  const gate = createGate(chrome, sites, { setTimer, clearTimer });
 
   function post(msg) { try { port.postMessage(msg); } catch (e) { /* the host is gone */ } }
   function badge(value) {
@@ -152,9 +166,12 @@ export function createBackground(chrome, port, opts = {}) {
       return { ok: false, error: "that code is not the one the agent's session gave" };
     }
     // gen counts the main frame's navigations, and mainFrame is its id from the last frame tree read; dialog is true while
-    // the page shows one, and opened resolves when it does
+    // the page shows one, and opened resolves when it does. Story BX12: move is a main-frame load that has begun (begun
+    // resolves then), landed
+    // the page being gone back to, back the going back, backAt when it last began, left that the agent is to be told
     const mine = { tabId, folder, hub, hubName: entry.hubName, code, ready: false, origin: null, reads: 0,
-      turn: Promise.resolve(), refs: new Map(), gen: 0, mainFrame: null, dialog: false, opened: deferred() };
+      turn: Promise.resolve(), refs: new Map(), gen: 0, mainFrame: null, dialog: false, opened: deferred(),
+      move: null, begun: deferred(), landed: null, back: null, backAt: null, left: false };
     shared = mine;
     let origin = null;
     try {
@@ -200,12 +217,14 @@ export function createBackground(chrome, port, opts = {}) {
       try { Promise.resolve(chrome.debugger.detach({ tabId })).catch(() => {}); } catch (e2) { /* gone */ }
       if (shared !== mine) return { ok: false, error: endedText(ended) };
       shared = null;
+      await gate.clear(mine);
       return { ok: false, error: "the tab was not shared: " + String((e && e.message) || e) };
     }
     if (shared !== mine) return { ok: false, error: endedText(ended) };   // Stop has detached it
     if (!answered) {
       try { Promise.resolve(chrome.debugger.detach({ tabId })).catch(() => {}); } catch (e) { /* gone */ }
       shared = null;
+      await gate.clear(mine);
       return { ok: false, error: DIALOG_AT_SHARE };
     }
     mine.ready = true;
@@ -219,18 +238,24 @@ export function createBackground(chrome, port, opts = {}) {
 
   // story BX6a: Page.enable, then one read that needs the page's main thread, the accessibility tree's root (read-only,
   // in the allowlist, run by the page's renderer on that thread, which a dialog blocks); true once both have answered,
-  // false when 2 s pass first. Either failing fails it. A call Chrome answers late sends nothing more: the share is gone.
+  // false when 2 s pass first. Any of them failing fails it. Story BX12: between the two, the gate's rules and
+  // the bypass of service workers; a tab the browser can't hold to the list is not shared. A call Chrome answers late sends nothing more: the share is gone.
   function answersInTime(owner) {
     return new Promise((resolve, reject) => {
       const timer = setTimer(() => resolve(false), PROBE_MS);
       (async () => {
         await cdp("Page.enable", {}, owner);
+        if (shared !== owner) throw new Error("the share ended");
+        await gate.start(owner);
+        // Chrome bypasses service workers only while Network is on; its events are dropped by onEvent, unread
+        await cdp("Network.enable", { maxTotalBufferSize: 0, maxResourceBufferSize: 0, maxPostDataSize: 0 }, owner);
+        await cdp("Network.setBypassServiceWorker", { bypass: true }, owner);
         await cdp("Accessibility.getFullAXTree", { depth: 1 }, owner);
       })().then(() => { clearTimer(timer); resolve(true); }, (e) => { clearTimer(timer); reject(e); });
     });
   }
 
-  // detach first, then answer what is pending, then tell the host
+  // detach first, then clear the gate's rules, then answer what is pending, then tell the host
   async function stop(reason, how = {}) {
     const s = shared;
     if (!s) return false;
@@ -242,6 +267,7 @@ export function createBackground(chrome, port, opts = {}) {
     }
     badge("");
     await off;
+    await gate.clear(s);
     for (const [id, owner] of pending) {
       if (owner === s) { pending.delete(id); post({ id, ok: false, error: endedText(reason) }); }
     }
@@ -252,7 +278,8 @@ export function createBackground(chrome, port, opts = {}) {
   // the only CDP door: the policy first, and only for the share the command runs in, on a copy of the params made on
   // entry, before waiting for its turn (a command's calls run one after another); a navigate only to a listed site, sent
   // as the address that was checked; back or forward only to an entry of the tab's history on the list, sent as its id
-  // alone (story BX2). Story BX9: `chromeError`, when given, is the answer to Chrome's own error on the call
+  // alone (story BX2). Story BX9: `chromeError`, when given, is the answer to Chrome's own error on the call.
+  // Story BX12: no input until the gate holds new tabs too
   async function cdp(method, raw, owner, turn = null, chromeError = null) {
     const params = plain(raw);
     if (turn) await turn();
@@ -274,10 +301,17 @@ export function createBackground(chrome, port, opts = {}) {
       if (shared !== owner) throw new Error("the share ended");
       sent = { entryId };
     }
+    const input = method.startsWith("Input.");
+    if (input) {
+      await gate.openWindow(owner);
+      if (shared !== owner) throw new Error("the share ended");
+    }
     try {
       return await chrome.debugger.sendCommand({ tabId: owner.tabId }, method, sent);
     } catch (e) {   // story BX9: an act's answer is fixed text, so Chrome's own error (it may quote the page) is not passed on
       throw chromeError === null ? e : new Error(chromeError);
+    } finally {
+      if (input) gate.closeSoon(owner);
     }
   }
 
@@ -299,13 +333,16 @@ export function createBackground(chrome, port, opts = {}) {
     return originOf(frameUrl(t));
   }
 
-  // one of the guard's reads; a failure while the share still stands means the tab has gone
+  // one of the guard's reads; a failure while the share still stands means the tab has gone, unless the
+  // page was moving (story BX12): Chrome drops a read when the main frame changes process
   async function look(owner, read) {
     if (shared !== owner) throw new Error(endedText(ended));
+    const gen = owner.gen;
     try {
       return await read(owner);
     } catch (e) {
       if (shared !== owner) throw new Error(endedText(ended));
+      if (owner.move || owner.gen !== gen) throw new Error(CHANGED);
       throw new TabGone("tab closed");
     }
   }
@@ -433,11 +470,75 @@ export function createBackground(chrome, port, opts = {}) {
     return result;
   }
 
+  // story BX12: at most ms for a promise that never fails
+  function within(ms, promise) {
+    return new Promise((resolve) => {
+      const timer = setTimer(resolve, ms);
+      promise.then(() => { clearTimer(timer); resolve(); });
+    });
+  }
+
+  // story BX12: Chrome refuses a call for a moment while it swaps the page for its error page: three tries in all
+  async function tries(call) {
+    for (let left = 2; ; left--) {
+      try {
+        return await call();
+      } catch (e) {
+        if (left === 0) throw e;
+        await new Promise((resolve) => setTimer(resolve, RETRY_MS));
+      }
+    }
+  }
+
+  // story BX12: the main frame committed Chrome's error page. When the gate made it (the address asked for, or the one a
+  // redirect led to, is off the list), the tab goes back one entry, if that one is on the list, and waits for it to land;
+  // a page that leaves again within 5 s stays where it is, paused. True when the gate made it.
+  async function goBack(s, asked) {
+    const h = await tries(() => cdp("Page.getNavigationHistory", {}, s));
+    const here = currentEntry(h);
+    const onList = async (url) => { const o = originOf(url); return o !== null && await sites.allowed(s.hub, s.folder, o); };
+    if (here && await onList(asked) && await onList(here.url)) return false;
+    const before = here ? entriesOf(h)[h.currentIndex - 1] : undefined;
+    const again = s.backAt !== null && now() - s.backAt < AGAIN_MS;
+    if (again || !before || typeof before !== "object" || !(await onList(before.url))) return true;
+    s.backAt = now();
+    s.landed = deferred();
+    await tries(() => cdp("Page.navigateToHistoryEntry", { entryId: before.id }, s));
+    await within(BACK_MS, s.landed.promise);
+    return true;
+  }
+
+  function stoppedByGate(s, asked) {
+    const tell = gate.active(s) || [...pending.values()].includes(s);   // an act's doing, not the person's
+    let blocked = false;
+    const back = goBack(s, asked).then((was) => { blocked = was; }, () => { blocked = true; }).then(() => {
+      s.landed = null;
+      if (blocked && tell) s.left = true;
+      if (s.back === back) s.back = null;
+    });
+    s.back = back;
+  }
+
+  // story BX12: after an act that went through, a load gets 0.1 s to begin; one that has begun is given 0.5 s to land, and
+  // a going back its time; then whether to tell the agent
+  async function settled(s, acted = false) {
+    if (acted && !s.move && !s.back && !s.left) {
+      s.begun = deferred();
+      await within(BEGIN_MS, s.begun.promise);
+    }
+    if (s.move) await within(MOVE_MS, s.move.promise);
+    if (s.back) await s.back;
+    const left = s.left;
+    s.left = false;
+    return left;
+  }
+
   // one command at a time in a share: the next is checked only once the one before has answered. One that Stop answered
   // while it waited is refused by the guard before any call, since the share has ended.
   // Story BX6: while the page shows a dialog, a command is answered at once, with no CDP call. Story BX6a: so is one that
   // arrived (at) more than 30 s ago; and the last ref number a command handed out is written to the session's storage
-  // before it answers (a failed write drops that command's refs and says so).
+  // before it answers (a failed write drops that command's refs and says so). Story BX12: when the gate stopped a load
+  // since the last answer, that is the answer, once.
   async function run(s, id, msg, at) {
     let reply;
     const late = () => now() - at > LATE_MS;
@@ -445,18 +546,23 @@ export function createBackground(chrome, port, opts = {}) {
     try {
       if (late()) throw new Error(LATE);
       if (s.dialog) throw new Error(DIALOG);
+      if (await settled(s)) throw new Error(LEFT);
       const watch = watchDialog(s);
       const seen = await watch.until(guard(s));
       const args = msg.args === undefined ? {} : msg.args;
-      const act = Object.prototype.hasOwnProperty.call(ACT_COMMANDS, msg.cmd) && commands[msg.cmd] === ACT_COMMANDS[msg.cmd];
-      reply = { id, ok: true, result: await runCommand(s, seen, commands[msg.cmd], args, act, watch, late) };
+      const act = Object.prototype.hasOwnProperty.call(acts, msg.cmd) && commands[msg.cmd] === acts[msg.cmd];
+      try {
+        reply = { id, ok: true, result: await runCommand(s, seen, commands[msg.cmd], args, act, watch, late) };
+      } finally {
+        if (!s.dialog && shared === s && await settled(s, act && reply !== undefined)) reply = { id, ok: false, error: LEFT };
+      }
     } catch (e) {
       if (e instanceof TabGone && pending.get(id) === s) {   // the tab has gone: end the share, then say so plainly
         pending.delete(id);
         await stop("tab closed");
         return post({ id, ok: false, error: "tab closed" });
       }
-      reply = { id, ok: false, error: String((e && e.message) || e) };
+      reply = reply || { id, ok: false, error: String((e && e.message) || e) };
     }
     if (lastRef !== made) {
       try {
@@ -504,7 +610,13 @@ export function createBackground(chrome, port, opts = {}) {
     const known = waiting.some((e) => e.hub === m.hub && e.folder === m.folder)
       || (shared !== null && shared.hub === m.hub && shared.folder === m.folder);
     if (!known) return Promise.resolve({ ok: false, error: "no agent session is waiting for that folder" });
-    return sites.add(m.hub, m.folder, m.origin).then(() => ({ ok: true }));
+    return sites.add(m.hub, m.folder, m.origin).then(followList).then(() => ({ ok: true }));
+  }
+
+  // story BX12: the gate's rules follow the list before the popup is answered; when they can't, the share ends
+  async function followList() {
+    const s = shared;
+    try { await gate.refresh(); } catch (e) { if (s && shared === s) await stop("the allowed sites could not be applied"); }
   }
 
   // only the extension's own popup page may ask, never a page or another extension; so only the popup changes a list
@@ -518,11 +630,13 @@ export function createBackground(chrome, port, opts = {}) {
     else if (msg.type === "share") work = share(msg.tabId, msg.hub, msg.folder, msg.code);
     else if (msg.type === "stop") work = stop("person").then((was) => ({ ok: true, stopped: was }));
     else if (msg.type === "allow") work = allow(msg);
-    else if (msg.type === "remove") work = sites.remove(msg.hub, msg.folder, msg.origin).then(() => ({ ok: true }));
+    else if (msg.type === "remove") work = sites.remove(msg.hub, msg.folder, msg.origin).then(followList).then(() => ({ ok: true }));
     else return false;
     work.then(sendResponse, (e) => sendResponse({ ok: false, error: String((e && e.message) || e) }));
     return true;
   }
+
+  function endMove(s) { if (s.move) { s.move.resolve(); s.move = null; } }
 
   chrome.idle.setDetectionInterval(IDLE_SECONDS);
   chrome.idle.onStateChanged.addListener((s) => { if (s === "idle" || s === "locked") stop("idle"); });
@@ -538,6 +652,7 @@ export function createBackground(chrome, port, opts = {}) {
   // story BX6: the shared tab's events, only heard (never sent). A main-frame navigation clears every ref (a frame that
   // names no parent counts as the main frame); a dialog stops the commands until the person closes it. Story BX6a: so
   // does a same-document one (history.pushState, a #fragment), unless Chrome names a frame other than the main one.
+  // Story BX12: a main-frame load that begins is waited for (settled), and Chrome's error page may be the gate's.
   chrome.debugger.onEvent.addListener((source, method, params) => {
     const s = shared;
     if (!s || !source || source.tabId !== s.tabId) return;
@@ -547,6 +662,13 @@ export function createBackground(chrome, port, opts = {}) {
       if (typeof frame.parentId === "string" && frame.parentId.length > 0) return;
       s.refs = new Map();
       s.gen += 1;
+      endMove(s);
+      if (s.landed) s.landed.resolve();
+      else if (typeof frame.unreachableUrl === "string" && s.ready) stoppedByGate(s, frame.unreachableUrl);
+    } else if (method === "Page.frameRequestedNavigation" || method === "Page.frameStartedNavigating") {
+      if (s.mainFrame !== null && p.frameId === s.mainFrame && !s.move) { s.move = deferred(); s.begun.resolve(); }
+    } else if (method === "Page.frameStoppedLoading") {   // a download, or an answer with no page
+      if (p.frameId === s.mainFrame) endMove(s);
     } else if (method === "Page.navigatedWithinDocument") {
       if (typeof p.frameId === "string" && p.frameId.length > 0 && s.mainFrame !== null && p.frameId !== s.mainFrame) return;
       s.refs = new Map();
@@ -567,6 +689,7 @@ export function createBackground(chrome, port, opts = {}) {
     stop("the agent's session ended");
   });
   badge("");
+  gate.clear();   // what a worker before this one left; a share made meanwhile writes its rules after it
   post({ type: "hello", browser: browserOf(opts.navigator) });
   return { share, stop, dispatch, state };
 }

@@ -553,9 +553,9 @@ test("remove_takes_effect_now", async () => {
 });
 
 test("guard_needs_no_tabs_permission", async () => {
-  // the manifest has only BX1's five permissions: no tabs, no host permissions
+  // BX1's five permissions and story BX12's: no tabs, no host permissions
   const manifest = JSON.parse(readFileSync(fileURLToPath(new URL("../manifest.json", import.meta.url)), "utf8"));
-  assert.deepEqual([...manifest.permissions].sort(), ["activeTab", "debugger", "idle", "nativeMessaging", "storage"]);
+  assert.deepEqual([...manifest.permissions].sort(), ["activeTab", "debugger", "declarativeNetRequest", "idle", "nativeMessaging", "storage"]);
   assert.equal(manifest.host_permissions, undefined);
   const { w, bg } = setup();
   // at the click, activeTab lets share see the tab's url

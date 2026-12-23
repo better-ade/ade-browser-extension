@@ -5,12 +5,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createBackground } from "../background.js";
 import { FIXED_FUNCTIONS } from "../cdp-policy.js";
-import { CHROME_NAV, HUB, WAITING, fakeDom, settle, world } from "./fakes.mjs";
+import { QUICK, CHROME_NAV, HUB, WAITING, fakeDom, settle, world } from "./fakes.mjs";
 
 const CALL = "Runtime.callFunctionOn";
 const MOUSE = "Input.dispatchMouseEvent";
 const KEY = "Input.dispatchKeyEvent";
 const AX = "Accessibility.getFullAXTree";
+const TREE = "DOM.describeNode";
 const STALE = "that ref is stale; take a new snapshot";
 const NOT_VISIBLE = "that item is not visible; take a new snapshot";
 const PASSWORD = "the person types passwords";
@@ -34,7 +35,7 @@ const OK = (value) => ({ result: { type: typeof value, value } });
 function setup(answer) {
   const sent = [];
   const w = world({ send: (method, params) => { sent.push([method, params]); return answer(method, params, w); } });
-  const bg = createBackground(w.chrome, w.port, { navigator: CHROME_NAV });
+  const bg = createBackground(w.chrome, w.port, { ...QUICK, navigator: CHROME_NAV });
   w.host(WAITING);
   return { w, bg, sent };
 }
@@ -90,8 +91,8 @@ async function click(dom, want, what) {
 test("click_target_checked", async (t) => {
   await t.test("a link on the folder's list is clicked, once the hit test and the link's address are checked", async () => {
     const { sent, at } = await click(linkPage({ href: "/next" }), "clicked");
-    assert.deepEqual(steps(sent, at), ["DOM.resolveNode", "inTopDocument", "DOM.scrollIntoViewIfNeeded", "DOM.getBoxModel", "hitTest",
-      "clickTarget", MOUSE, MOUSE, MOUSE]);
+    assert.deepEqual(steps(sent, at), ["DOM.resolveNode", "inTopDocument", "DOM.scrollIntoViewIfNeeded", "DOM.getBoxModel", AX, TREE, "hitTest",
+      "clickTarget", MOUSE, TREE, "hitTest", "clickTarget", MOUSE, MOUSE], "and again between the move and the press");
     const target = sent.slice(at).find(([m, p]) => m === CALL && nameOf(p) === "clickTarget")[1];
     assert.deepEqual(target, { objectId: target.objectId, functionDeclaration: FIXED_FUNCTIONS.clickTarget, returnByValue: true,
       arguments: [{ value: 60 }, { value: 30 }] }, "the point is an argument, never code");
@@ -142,6 +143,15 @@ test("click_target_checked", async (t) => {
     for (const target of ["", "_self", "_top", "_parent", "_SELF"]) await click(linkPage({ href: "/next", target }), "clicked", target);
     await click(linkPage({ href: "/next" }, { baseTarget: "_blank" }), NEW_TAB, "the page's base target");
     await click(linkPage({ href: "/next", target: "_self" }, { baseTarget: "_blank" }), "clicked", "the link's own target wins");
+    await click(linkPage({ href: "/next", target: "" }, { baseTarget: "_blank" }), NEW_TAB, "an empty target is the base's");
+    const based = (formAttrs, buttonAttrs) => {
+      const dom = formPage(formAttrs, buttonAttrs);
+      dom.add(dom.doc.documentElement, "base", { target: "_blank" });
+      return dom;
+    };
+    await click(based({ action: "/post", target: "" }), NEW_TAB, "a form's empty target too");
+    await click(based({ action: "/post", target: "_self" }, { formtarget: "" }), NEW_TAB, "a button's empty formtarget too");
+    await click(based({ action: "/post", target: "_self" }), "clicked", "a form's own target wins");
     await click(formPage({ action: "/post", target: "_blank" }), NEW_TAB, "the form's target");
     await click(formPage({ action: "/post" }, { formtarget: "_blank" }), NEW_TAB, "the button's formtarget");
   });
@@ -188,13 +198,13 @@ test("enter_and_submit_checked", async (t) => {
   });
   await t.test("a form on the list: typed, then Enter, after the checks", async () => {
     const { sent, at } = await type(fieldPage({ action: "/search" }), { submit: true }, "typed");
-    assert.deepEqual(steps(sent, at), ["DOM.resolveNode", "inTopDocument", "DOM.focus", "focusKind", "clickTarget", "Input.insertText", KEY, KEY]);
+    assert.deepEqual(steps(sent, at), ["DOM.resolveNode", "inTopDocument", "DOM.focus", AX, TREE, "focusKind", "clickTarget", "Input.insertText", KEY, KEY]);
     const target = sent.slice(at).find(([m, p]) => m === CALL && nameOf(p) === "clickTarget")[1];
     assert.equal(target.arguments, undefined, "where focus is: no point");
   });
   await t.test("without submit there is no Enter, so the form is not checked", async () => {
     const { sent, at } = await type(fieldPage({ action: "https://evil.test/search" }), { submit: false }, "typed");
-    assert.deepEqual(steps(sent, at), ["DOM.resolveNode", "inTopDocument", "DOM.focus", "focusKind", "Input.insertText"]);
+    assert.deepEqual(steps(sent, at), ["DOM.resolveNode", "inTopDocument", "DOM.focus", AX, TREE, "focusKind", "Input.insertText"]);
   });
   await t.test("press_key Enter: where focus is, checked the same way, before the key", async () => {
     const press = async (dom, want, what) => {
@@ -214,7 +224,7 @@ test("enter_and_submit_checked", async (t) => {
     const fine = fieldPage({ action: "/search" });
     fine.focus(fine.field);
     const { sent, at } = await press(fine, "pressed", "a form on the list");
-    assert.deepEqual(steps(sent, at), [AX, "DOM.resolveNode", "clickTarget", KEY, KEY]);
+    assert.deepEqual(steps(sent, at), [AX, "DOM.resolveNode", TREE, "clickTarget", KEY, KEY]);
     assert.deepEqual(sent[at], [AX, { depth: 1 }], "the tree's root names the document");
     await press(fieldPage({ action: "https://evil.test/search" }), "pressed", "focus on the page itself");
     const framed = fakeDom();
@@ -248,6 +258,9 @@ test("hit_test_before_mouse", async (t) => {
   await t.test("something on top of the item at its centre: something else covers that item, and no mouse event", async () => {
     await click(buttonPage((dom) => dom.add(dom.body, "div", {}, { box: [0, 0, 500, 500] })), COVERED, "an overlay");
     await click(buttonPage((dom) => dom.add(dom.body, "iframe", {}, { box: [50, 20, 70, 40] })), COVERED, "a frame");
+    const framed = fakeDom();
+    framed.item("button", "Ad", framed.add(framed.body, "iframe", {}, { box: BOX }));
+    await click(framed, COVERED, "a frame by its own ref: what is in it takes the click");
     await click(buttonPage((dom) => dom.add(dom.body, "div", {}, { box: [200, 200, 300, 300] })), "clicked", "beside it, not on it");
   });
   await t.test("a part of the item, or the item in an open shadow root, is the item", async () => {
@@ -282,6 +295,166 @@ test("hit_test_before_mouse", async (t) => {
   });
 });
 
+// a host whose shadow root holds one element that wraps a slot, and content slotted into it
+function slotted(mode, name, attrs, content = "h3", more = {}) {
+  const dom = fakeDom();
+  dom.host = dom.add(dom.body, "x-card", {}, more.host || {});
+  const root = dom.shadow(dom.host, mode);
+  dom.outer = dom.el(name, attrs, more.outer || {});
+  root.append(dom.outer);
+  dom.add(more.inner ? dom.add(dom.outer, more.inner) : dom.outer, "slot");
+  dom.content = content === "#text" ? dom.text(dom.host, { box: BOX }) : dom.add(dom.host, content, {}, { box: BOX });
+  return dom;
+}
+const EVIL_LINK = Object.freeze({ href: "https://evil.test/" });
+
+test("flat_tree_checked", async (t) => {
+  await t.test("content slotted into a shadow link or submit button: where that leads is checked", async () => {
+    for (const mode of ["open", "closed"]) {
+      for (const [name, attrs, inner] of [["a", EVIL_LINK], ["form", { action: "https://evil.test/" }, "button"]]) {
+        for (const content of ["h3", "#text"]) {
+          const dom = slotted(mode, name, attrs, content, { inner, host: { box: BOX } });
+          dom.item("heading", "Title", dom.content);
+          await click(dom, LEAVES, [mode, name, content].join(" "));
+        }
+      }
+      const fine = slotted(mode, "a", { href: "/next" });
+      fine.item("heading", "Title", fine.content);
+      await click(fine, "clicked", mode + ": a link on the list");
+    }
+  });
+  await t.test("a shadow link clicked by its own ref: what is slotted into it is part of it", async () => {
+    for (const mode of ["open", "closed"]) {
+      for (const content of ["h3", "#text"]) {
+        for (const [attrs, want] of [[{ href: "/next" }, "clicked"], [EVIL_LINK, LEAVES]]) {
+          const dom = slotted(mode, "a", attrs, content, { host: { box: BOX } });
+          dom.item("link", "Title", dom.outer);
+          // the link's box is its content's, but the content is what is hit
+          const boxed = (m, p, w) => (m === "DOM.getBoxModel" ? { model: { content: [10, 10, 110, 10, 110, 50, 10, 50], width: 100, height: 40 } } : dom.answer(m, p, w));
+          const { w, sent, ref } = await shared(dom, boxed);
+          const at = sent.length;
+          const r = await run(w, "click", { ref: ref.Title });
+          const what = [mode, content, attrs.href].join(" ");
+          assert.equal(r.ok ? r.result : r.error, want, what);
+          assert.equal(inputs(sent, at).length, want === "clicked" ? 3 : 0, what);
+        }
+      }
+    }
+  });
+  await t.test("through nested slots; what covers the slotted content still covers it", async () => {
+    const dom = fakeDom();
+    const host = dom.add(dom.body, "x-outer");
+    const mid = dom.el("x-inner");
+    dom.shadow(host, "open").append(mid);
+    dom.add(mid, "slot");
+    const link = dom.el("a", EVIL_LINK);
+    dom.shadow(mid, "closed").append(link);
+    dom.add(link, "slot");
+    dom.item("text", "Deep", dom.add(host, "span", {}, { box: BOX }));
+    await click(dom, LEAVES, "a slot slotted into a closed root's link");
+    const over = slotted("open", "a", { href: "/next" });
+    over.item("heading", "Title", over.content);
+    over.add(over.body, "div", {}, { box: BOX });
+    await click(over, COVERED, "an overlay");
+  });
+  await t.test("typing: a field slotted into the item is inside it", async () => {
+    const dom = slotted("open", "div", {}, "input");
+    dom.item("textbox", "Wrapper", dom.outer);
+    dom.onFocus = () => dom.content;
+    const { w, ref } = await shared(dom);
+    assert.deepEqual(await run(w, "type", { ref: ref.Wrapper, text: "x" }), { id: nextId, ok: true, result: "typed" });
+  });
+});
+
+test("closed_shadow_checked", async (t) => {
+  function closedPage(name, attrs) {
+    const dom = fakeDom();
+    dom.host = dom.add(dom.body, "x-card", {}, { box: BOX });
+    dom.inner = dom.el(name, attrs, { box: BOX });
+    dom.shadow(dom.host, "closed").append(dom.inner);
+    return dom;
+  }
+  const byHost = (...a) => { const dom = closedPage(...a); dom.item("button", "Card", dom.host); return dom; };
+  await t.test("a click on the host: what is under the point in its closed root is checked", async () => {
+    await click(byHost("a", EVIL_LINK), LEAVES, "a link off the list");
+    await click(byHost("a", { href: "/next", target: "_blank" }), NEW_TAB, "a new tab");
+    await click(byHost("a", { href: "/next" }), "clicked", "a link on the list");
+    await click(byHost("iframe", {}), COVERED, "a frame");
+    await click(byHost("span", {}), "clicked", "an ordinary custom element is not refused");
+  });
+  await t.test("an item inside a closed root is clicked by its own ref", async () => {
+    const dom = closedPage("button", { type: "button" });
+    dom.item("button", "Pay", dom.inner);
+    await click(dom, "clicked");
+  });
+  await t.test("Enter with focus in a closed root", async () => {
+    for (const [attrs, want] of [[EVIL_LINK, LEAVES], [{ href: "/next" }, "pressed"]]) {
+      const dom = byHost("a", attrs);
+      dom.focus(dom.inner);
+      const { w, sent } = await shared(dom);
+      const at = sent.length;
+      const r = await run(w, "press_key", { key: "Enter" });
+      assert.equal(r.ok ? r.result : r.error, want);
+      assert.equal(inputs(sent, at).length, want === "pressed" ? 2 : 0);
+    }
+  });
+  await t.test("an editable host whose closed root holds the focus takes no text", async () => {
+    const dom = fakeDom();
+    const host = dom.item("textbox", "Code", dom.add(dom.body, "div", { contenteditable: "" }, { box: BOX }));
+    const pw = dom.el("input", { type: "password" });
+    dom.shadow(host, "closed").append(pw);
+    dom.onFocus = () => pw;
+    const { w, sent, ref } = await shared(dom);
+    const at = sent.length;
+    assert.deepEqual(await run(w, "type", { ref: ref.Code, text: "x" }), { id: nextId, ok: false, error: SECRET_FIELD });
+    assert.deepEqual(inputs(sent, at), []);
+  });
+  await t.test("a closed root deeper than one read is still found", async () => {
+    const dom = byHost("a", EVIL_LINK);
+    let deep = dom.body;
+    for (let i = 0; i < 200; i += 1) deep = dom.add(deep, "div");
+    dom.body.childNodes.splice(dom.body.childNodes.indexOf(dom.host), 1);
+    deep.append(dom.host);
+    await click(dom, LEAVES);
+  });
+  await t.test("a tree that can't be read, or too many closed roots: not checked, no event", async () => {
+    const many = byHost("span", {});
+    for (let i = 0; i < 100; i += 1) many.shadow(many.add(many.body, "x-icon"), "closed");
+    await click(many, UNCHECKED, "101 closed roots");
+    for (const reply of [() => ({}), () => null, () => ({ node: EVIL }), () => ({ node: { backendNodeId: "1" } }), () => Promise.reject(new Error(EVIL)),
+      () => ({ node: { backendNodeId: 1, childNodeCount: 1 } })]) {
+      const dom = byHost("span", {});
+      const { w, sent, ref } = await shared(dom, (m, p, wd) => (m === TREE ? reply() : dom.answer(m, p, wd)));
+      const at = sent.length;
+      assert.deepEqual(await run(w, "click", { ref: ref.Card }), { id: nextId, ok: false, error: UNCHECKED }, String(reply));
+      assert.deepEqual(await run(w, "press_key", { key: "Enter" }), { id: nextId, ok: false, error: UNCHECKED }, String(reply));
+      assert.deepEqual(inputs(sent, at), []);
+    }
+  });
+});
+
+test("recheck_after_move", async (t) => {
+  // the page changes once the mouse is over the item (a :hover style, a script): moved, then refused with no press
+  async function hovered(change, want) {
+    const dom = fakeDom();
+    dom.link = dom.item("link", "Next", dom.add(dom.body, "a", { href: "/next" }, { box: BOX }));
+    dom.onMove = () => change(dom);
+    const { w, sent, ref } = await shared(dom);
+    const at = sent.length;
+    assert.deepEqual(await run(w, "click", { ref: ref.Next }), { id: nextId, ok: false, error: want });
+    assert.deepEqual(inputs(sent, at).map(([, p]) => p.type), ["mouseMoved"]);
+  }
+  await t.test("an overlay appears over the item", () => hovered((dom) => dom.add(dom.body, "a", EVIL_LINK, { box: BOX }), COVERED));
+  await t.test("a link off the list appears inside it", () => hovered((dom) => dom.add(dom.link, "a", EVIL_LINK, { box: BOX }), LEAVES));
+  await t.test("the link's address or target changes", async () => {
+    await hovered((dom) => { dom.link.attrs.href = "https://evil.test/"; }, LEAVES);
+    await hovered((dom) => { dom.link.attrs.target = "_blank"; }, NEW_TAB);
+  });
+  await t.test("a closed root with a link appears", () => hovered((dom) => {
+    dom.shadow(dom.add(dom.link, "x-pop", {}, { box: BOX }), "closed").append(dom.el("a", EVIL_LINK, { box: BOX }));
+  }, LEAVES));
+});
+
 test("focus_checked_after_focus", async (t) => {
   // a field, a second field, and what the test does to them after the snapshot
   function fieldPage(attrs = {}, name = "input") {
@@ -298,7 +471,7 @@ test("focus_checked_after_focus", async (t) => {
     assert.deepEqual(r, want === "typed" ? { id: nextId, ok: true, result: "typed" } : { id: nextId, ok: false, error: want }, what);
     if (want !== "typed") {
       assert.deepEqual(inputs(sent, at), [], what);
-      assert.deepEqual(steps(sent, at), ["DOM.resolveNode", "inTopDocument", "DOM.focus", "focusKind"], what);
+      assert.deepEqual(steps(sent, at), ["DOM.resolveNode", "inTopDocument", "DOM.focus", AX, TREE].concat(dom.closedRoots ? ["DOM.resolveNode"] : [], ["focusKind"]), what);
     }
   }
   await t.test("a field whose type became password after the snapshot: the person types passwords, nothing inserted", async () => {
@@ -338,6 +511,7 @@ test("focus_checked_after_focus", async (t) => {
     const box = closed.item("textbox", "Code", closed.add(closed.body, "code-field", {}, { box: BOX }));
     const inner = closed.el("input", {});
     closed.shadow(box, "closed").append(inner);
+    closed.closedRoots = true;
     closed.onFocus = () => inner;
     await type(closed, SECRET_FIELD, "a closed shadow root: it can't be seen into");
   });
@@ -437,7 +611,7 @@ test("act_results_fixed_text", async (t) => {
     ["select_option", { ref: ref[EVIL + " list"], values: ["ph"] }], ["navigate", { url: "https://example.test/next" }], ["navigate_back", {}]];
   const fails = (method) => (m, p) => (m === method && !(m === AX && !(p && p.depth === 1)) ? Promise.reject(new Error(EVIL)) : null);
   const modes = [["no failure", () => null]]
-    .concat(["DOM.resolveNode", "DOM.scrollIntoViewIfNeeded", "DOM.getBoxModel", "DOM.focus", "Input.insertText", MOUSE, KEY, AX, CALL,
+    .concat(["DOM.resolveNode", "DOM.scrollIntoViewIfNeeded", "DOM.getBoxModel", "DOM.focus", "Input.insertText", MOUSE, KEY, AX, TREE, CALL,
       "Page.navigate", "Page.navigateToHistoryEntry"].map((m) => ["Chrome rejects " + m, fails(m)]))
     .concat([["the page answers it", (m) => (m === CALL ? OK(EVIL) : null)],
       ["the page throws it", (m) => (m === CALL ? { exceptionDetails: { text: EVIL, exception: { description: EVIL } } } : null)],

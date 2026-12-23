@@ -10,3 +10,6 @@
 `bash tests/run.sh`: the extension's node tests (each acceptance criterion by name, none skipped), then a gitleaks scan
 of the history when gitleaks is installed. CI runs it on Ubuntu and macOS.
 Approved by the owner on 2026-12-19; changing it needs their approval again.
+Changed on 2026-12-23, approved by the owner that day (story BX12): the tests also run the extension in a real Google
+Chrome (`extension/test/gate-chrome.test.mjs`), headless, with a fresh profile and local servers only. The command fails
+when Chrome is missing; `ADE_TEST_CHROME` names another one.

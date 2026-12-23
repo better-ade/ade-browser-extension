@@ -1,7 +1,7 @@
 // ADE Browser's popup (story BX1): one button per folder whose agent session is waiting, or the shared folder and Stop.
 // Folder and hub names come from the host: they go in through textContent only, never as markup.
 // Story BX2: a folder shares only a site on its list; the popup offers Allow for the tab's site, lists the shared folder's
-// sites each with Remove, and says when the shared tab is paused off its list.
+// sites each with Remove, says that the tab can open only those (story BX12), and says when the shared tab is paused off its list.
 import { originOf } from "./sites.js";
 
 function str(v) { return typeof v === "string" ? v : ""; }
@@ -19,6 +19,7 @@ export function popupModel(state, tabOrigin = null) {
       folder: sh.folder, hub: str(sh.hub), hubName: str(sh.hubName) || str(sh.hub), code: str(sh.code),
       line: "Shared with " + sh.folder,
       origin, paused, pausedLine: paused ? "Paused: " + (origin || "this page") + " is not on the list for " + sh.folder : "",
+      only: "This tab can open only these sites. Stop to go elsewhere.",
       allow: paused && origin ? "Allow " + origin + " for " + sh.folder : "",
       sites: origins(sh.sites).map((o) => ({ origin: o, label: "Remove " + o })),
     };
@@ -58,7 +59,7 @@ export function render(doc, root, model, actions) {
         li.append(remove);
         ul.append(li);
       }
-      parts.push(el("p", "Sites allowed for " + sh.folder + ":"), ul);
+      parts.push(el("p", "Sites allowed for " + sh.folder + ":"), ul, el("p", sh.only));
     }
     const stop = el("button", "Stop");
     stop.addEventListener("click", () => actions.stop());

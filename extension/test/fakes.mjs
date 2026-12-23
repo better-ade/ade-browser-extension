@@ -16,6 +16,12 @@ export const BRAVE_NAV = { userAgentData: { brands: [{ brand: "Brave", version: 
 // let every pending promise callback run
 export async function settle(rounds = 8) { for (let i = 0; i < rounds; i++) await new Promise((r) => setImmediate(r)); }
 
+// story BX12: background.js's timers, with its 0.1 s wait for a move after an act over at once
+export const QUICK = {
+  setTimeout: (f, ms) => (ms === 100 ? setImmediate(f) : setTimeout(f, ms)),
+  clearTimeout: (timer) => { clearTimeout(timer); clearImmediate(timer); },
+};
+
 function event() {
   const fns = [];
   return { fns, addListener: (f) => { fns.push(f); }, removeListener: (f) => { const i = fns.indexOf(f); if (i >= 0) fns.splice(i, 1); },
@@ -51,16 +57,24 @@ export const EXAMPLE_ALLOWED = Object.freeze({
 // w.holdEnable = true keeps the share's Page.enable in flight until the test calls w.heldEnable().
 // chrome.storage.session is w.session (a Map; pass `session` to share one between two worlds: a worker restart), logged
 // as "session.get" and "session.set"; w.sessionGetError and w.sessionSetError fail them.
+// Story BX12: chrome.declarativeNetRequest's session rules are w.rules (id -> rule), as Chrome keeps them past a worker
+// (pass `rules` for what an earlier worker left); each change is logged as "rules" with the ids then set. w.rulesError
+// fails a change, and w.holdRules = true keeps the next one in flight until w.heldRules(). The share's
+// Network.enable and Network.setBypassServiceWorker are answered at once, logged with "share" and kept in w.bypasses (w.bypassError fails
+// them). w.tabs are the ids of the open tabs; tabs.remove is logged and takes one out (w.removeError fails it), and
+// w.openTab({ id, openerTabId }) opens one, as Chrome says so (tabs.onCreated).
 export function world({ attachError = null, detachError = null, send = null, sites = EXAMPLE_ALLOWED, page = "https://example.test/page",
-  session = new Map() } = {}) {
+  session = new Map(), rules = [] } = {}) {
   const log = [];
   const ev = { idle: event(), removed: event(), updated: event(), detach: event(), message: event(), portMessage: event(), portDisconnect: event(),
-    cdpEvent: event() };
+    cdpEvent: event(), created: event() };
   const inflight = [];
   const store = new Map(Object.entries(JSON.parse(JSON.stringify(sites))));
   const w = { log, ev, inflight, store, badge: undefined, holdHistory: false, noTabUrls: false, entryId: 10, frame: undefined,
     earlier: "about:blank", later: "https://forward.test/", holdStorage: false, heldStorage: [], enableError: null, atFirst: false,
-    frameId: "MAIN", dialogAtShare: false, probeError: null, holdEnable: false, heldEnable: null, probes: [], session, sessionGetError: null, sessionSetError: null };
+    frameId: "MAIN", dialogAtShare: false, probeError: null, holdEnable: false, heldEnable: null, probes: [], session, sessionGetError: null, sessionSetError: null,
+    rules: new Map(rules.map((x) => [x.id, x])), rulesError: null, holdRules: false, heldRules: null, bypasses: [], bypassError: null,
+    tabs: [7], removeError: null };
   let enables = 0;   // the attaches whose share's Page.enable has been answered
   let probed = 0;    // the attaches whose share's main-thread check has been made (story BX6a)
   let current = page;
@@ -85,6 +99,11 @@ export function world({ attachError = null, detachError = null, send = null, sit
           w.probes.push(copy(params));
           if (w.dialogAtShare) return new Promise(() => {});
           return w.probeError ? Promise.reject(new Error(w.probeError)) : Promise.resolve({ nodes: [] });
+        }
+        if (method === "Network.enable" || method === "Network.setBypassServiceWorker") {
+          log.push(["sendCommand", target.tabId, method, "share"]);
+          w.bypasses.push([method, copy(params)]);
+          return w.bypassError ? Promise.reject(new Error(w.bypassError)) : Promise.resolve({});
         }
         log.push(["sendCommand", target.tabId, method]);
         if (method === "Page.getNavigationHistory") {
@@ -116,10 +135,29 @@ export function world({ attachError = null, detachError = null, send = null, sit
     tabs: {
       onRemoved: ev.removed,
       onUpdated: ev.updated,
-      query: async () => [w.noTabUrls || w.page === null ? { id: 7 } : { id: 7, url: w.page, title: "a page" }],
+      onCreated: ev.created,
+      remove: async (tabId) => {
+        log.push(["tabs.remove", tabId]);
+        if (w.removeError) throw new Error(w.removeError);
+        w.tabs = w.tabs.filter((id) => id !== tabId);
+      },
+      query: async (q) => q && !q.active ? w.tabs.map((id) => ({ id })) : [w.noTabUrls || w.page === null ? { id: 7 } : { id: 7, url: w.page, title: "a page" }],
       get: async (tabId) => {
         log.push(["tabs.get", tabId]);
         return w.noTabUrls || w.page === null ? { id: tabId, status: "complete" } : { id: tabId, url: w.page, title: "a page" };
+      },
+    },
+    declarativeNetRequest: {
+      getSessionRules: async () => copy([...w.rules.values()]),
+      updateSessionRules: async ({ removeRuleIds = [], addRules = [] }) => {
+        if (w.rulesError) throw new Error(w.rulesError);
+        if (w.holdRules) { w.holdRules = false; await new Promise((resolve) => { w.heldRules = resolve; }); }
+        for (const id of removeRuleIds) w.rules.delete(id);
+        for (const x of addRules) {
+          if (w.rules.has(x.id)) throw new Error("Rule with id " + x.id + " does not have a unique ID.");
+          w.rules.set(x.id, copy(x));
+        }
+        log.push(["rules", [...w.rules.keys()]]);
       },
     },
     storage: {
@@ -170,6 +208,7 @@ export function world({ attachError = null, detachError = null, send = null, sit
   // the CDP calls a command made itself, leaving out the guard's reads of the history and the main frame (story BX2)
   w.commandCalls = () => w.calls("sendCommand").filter((c) => c[2] !== "Page.getNavigationHistory" && c[2] !== "Page.getFrameTree" && c[3] !== "share");
   w.cdpEvent = (method, params, tabId = 7) => ev.cdpEvent.fire({ tabId }, method, params);
+  w.openTab = (tab) => { w.tabs.push(tab.id); return ev.created.fire(tab); };
   // the shared tab lands on url, and Chrome says so the way it does without the tabs permission: a status, no url
   w.navigate = (url, tabId = 7) => { w.page = url; ev.updated.fire(tabId, { status: "loading" }, { id: tabId }); ev.updated.fire(tabId, { status: "complete" }, { id: tabId }); };
   return w;
@@ -216,13 +255,15 @@ export function texts(root) {
 // accessibility tree, so a snapshot gives it a ref; dom.shadow(host, mode) gives it a shadow root; dom.frame() is a
 // child frame's document (its window's top is this one). Runtime.callFunctionOn runs the declaration's text on the
 // node (only the tests build a function from text). dom.onFocus(el) may name where focus goes instead (the page's
-// script); dom.inputs holds the Input.* calls.
+// script); dom.inputs holds the Input.* calls. dom.onMove() is the page's :hover style or script once the mouse has moved.
+// A host's children are assigned to its shadow root's slots by name, as in Chrome: assignedSlot is null for a closed
+// root, and elementFromPoint in a root gives the host for text slotted straight into it.
 export function fakeDom({ url = "https://example.test/page", base = url } = {}) {
   const ids = new Map();   // node -> backendNodeId
   const nodes = new Map(); // backendNodeId -> node
   const roots = [];        // every shadow root, for focus
   const items = [];
-  const dom = { inputs: [], onFocus: null };
+  const dom = { inputs: [], onFocus: null, onMove: null };
   const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
   // a node has no own properties: its data sits behind accessors one step up its prototype chain, as the DOM's does, so
   // a test can lay a page's named items over it as own properties (a form's <input name="action">)
@@ -235,13 +276,21 @@ export function fakeDom({ url = "https://example.test/page", base = url } = {}) 
     Object.defineProperties(proto, Object.getOwnPropertyDescriptors(extra));
     return Object.create(proto);
   }
+  const rootOf = (host) => roots.find((r) => r.host === host) || null;
+  const slotName = (n) => (n.nodeType === 1 && n.getAttribute("slot")) || "";
+  const slotOf = (n) => {
+    const root = n.parentNode && n.parentNode.nodeType === 1 ? rootOf(n.parentNode) : null;
+    return root ? select(root, "slot").find((s) => (s.getAttribute("name") || "") === slotName(n)) || null : null;
+  };
   const NODE = {
+    get assignedSlot() { const s = slotOf(this); return s && s.getRootNode().mode === "open" ? s : null; },
     getRootNode() { let n = this; while (n.parentNode) n = n.parentNode; return n; },
     append(...kids) { for (const k of kids) { k.parentNode = this; this.childNodes.push(k); } },
     get isConnected() { const r = this.getRootNode(); return r.nodeType === 9 ? r === this.ownerDocument : !!(r.host && r.host.isConnected); },
   };
   const ELEMENT = Object.create(NODE, Object.getOwnPropertyDescriptors({
     getAttribute(k) { return has(this.attrs, k) ? this.attrs[k] : null; },
+    assignedNodes() { const r = this.getRootNode(); return r.host ? r.host.childNodes.filter((n) => slotOf(n) === this) : []; },
   }));
   function* walk(n) { for (const c of n.childNodes) if (c.nodeType === 1) { yield c; yield* walk(c); } }
   function select(root, sel) {
@@ -254,7 +303,23 @@ export function fakeDom({ url = "https://example.test/page", base = url } = {}) 
     return found;
   }
   const ROOT = Object.create(NODE, Object.getOwnPropertyDescriptors({
-    elementFromPoint(x, y) { return hit(this, x, y); },
+    elementFromPoint(x, y) {
+      const e = hit(this, x, y);
+      if (e || !this.host) return e;
+      const text = this.host.childNodes.find((n) => n.nodeType === 3 && n.box && slotOf(n));
+      const b = text ? text.box : null;
+      return b && x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3] ? this.host : null;
+    },
+    createRange() {
+      let of = null;
+      return Object.create({
+        selectNodeContents(n) { of = n; },
+        getClientRects() {
+          const rects = of.box ? [Object.create({ left: of.box[0], top: of.box[1], right: of.box[2], bottom: of.box[3] })] : [];
+          return Object.create({ length: rects.length, item: (i) => rects[i] || null });
+        },
+      });
+    },
     querySelector(sel) { return select(this, sel)[0] || null; },
     querySelectorAll(sel) { return select(this, sel); },
   }));
@@ -340,13 +405,21 @@ export function fakeDom({ url = "https://example.test/page", base = url } = {}) 
     ...items.map(([role, name, e], i) => ({ nodeId: String(i + 2), ignored: false, role: { type: "role", value: role },
       name: { type: "computedString", value: name }, parentId: "1", childIds: [], backendDOMNodeId: dom.id(e) })),
   ] });
+  // DOM.describeNode, as Chrome answers it with pierce: closed roots too; children only down to the depth asked, and
+  // childNodeCount says when there are more
+  const described = (n, depth) => {
+    const root = n.nodeType === 1 ? rootOf(n) : null;
+    return { nodeId: 0, backendNodeId: dom.id(n), nodeType: n.nodeType, localName: n.localName || "", childNodeCount: n.childNodes.length,
+      ...(n.nodeType === 11 ? { shadowRootType: n.mode } : {}), ...(root ? { shadowRoots: [described(root, depth)] } : {}),
+      ...(depth !== 0 ? { children: n.childNodes.map((c) => described(c, depth - 1)) } : {}) };
+  };
   // Chrome, as the shared tab's page: the fixed functions run on the DOM above
   dom.answer = (method, params) => {
     if (method === "Accessibility.getFullAXTree") return params && params.depth === 1 ? { nodes: [dom.tree().nodes[0]] } : dom.tree();
     if (method === "DOM.resolveNode") { node(params.backendNodeId); return { object: { type: "object", subtype: "node", objectId: "obj-" + params.backendNodeId } }; }
     if (method === "Runtime.callFunctionOn") {
       const n = node(Number(String(params.objectId).replace(/^obj-/, "")));
-      const args = (params.arguments || []).map((a) => a.value);
+      const args = (params.arguments || []).map((a) => (a.objectId === undefined ? a.value : node(Number(String(a.objectId).replace(/^obj-/, "")))));
       let v;
       try { v = pageFunction(params.functionDeclaration).apply(n, args); } catch (e) { return { exceptionDetails: { text: "Uncaught " + e } }; }
       return { result: { type: typeof v, value: v === undefined ? undefined : JSON.parse(JSON.stringify(v)) } };
@@ -357,6 +430,8 @@ export function fakeDom({ url = "https://example.test/page", base = url } = {}) 
       return { model: { content: [b[0], b[1], b[2], b[1], b[2], b[3], b[0], b[3]], width: b[2] - b[0], height: b[3] - b[1] } };
     }
     if (method === "DOM.focus") { dom.focus(node(params.backendNodeId)); return {}; }
+    if (method === "DOM.describeNode") return { node: described(node(params.backendNodeId), params.depth) };
+    if (method === "Input.dispatchMouseEvent" && params.type === "mouseMoved" && dom.onMove) dom.onMove();
     if (method.startsWith("Input.")) { dom.inputs.push([method, params]); return {}; }
     if (method === "Page.navigate") return { frameId: "MAIN", loaderId: "L2" };
     return {};

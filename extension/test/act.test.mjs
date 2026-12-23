@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { createBackground } from "../background.js";
 import { ALLOWED, FIXED_FUNCTIONS, checkCdp } from "../cdp-policy.js";
 import { KEYS } from "../act.js";
-import { CHROME_NAV, HUB, WAITING, settle, world } from "./fakes.mjs";
+import { QUICK, CHROME_NAV, HUB, WAITING, settle, world } from "./fakes.mjs";
 
 const H = "Page.getNavigationHistory";
 const F = "Page.getFrameTree";
@@ -46,6 +46,11 @@ const CFO = "Runtime.callFunctionOn";
 // a check's call on DOM node `node`, with the click point when it has one
 const CHECK = (name, node, at) => [CFO, { objectId: "obj-" + node, functionDeclaration: FIXED_FUNCTIONS[name], returnByValue: true,
   ...(at ? { arguments: [{ value: at[0] }, { value: at[1] }] } : {}) }];
+// story BX9: the document (the accessibility tree's root, DOM node 1), then its tree read for closed shadow roots (none)
+const TREE = "DOM.describeNode";
+const NO_ROOTS = Object.freeze({ node: { backendNodeId: 1, nodeType: 9, childNodeCount: 0 } });
+const DOC_READ = [AX, { depth: 1 }];
+const ROOTS_READ = [TREE, { backendNodeId: 1, depth: 80, pierce: true }];
 // the held answers for the calls before a click's box: its object, and the main-frame check
 const NODE12 = Object.freeze({ object: { type: "object", subtype: "node", objectId: "obj-12" } });
 
@@ -53,6 +58,7 @@ const NODE12 = Object.freeze({ object: { type: "object", subtype: "node", object
 function chrome(method, params) {
   if (method === AX) return page();
   if (method === "DOM.getBoxModel") return BOX;
+  if (method === TREE) return NO_ROOTS;
   if (method === "DOM.resolveNode") return { object: { type: "object", subtype: "node", objectId: "obj-" + params.backendNodeId } };
   if (method === CFO) return OK(PASSES.get(params.functionDeclaration));
   if (method === "Page.navigate") return { frameId: "MAIN", loaderId: "L2" };
@@ -62,7 +68,7 @@ function chrome(method, params) {
 function setup(answer = chrome, { session } = {}) {
   const sent = [];
   const w = world({ session, send: (method, params) => { sent.push([method, params]); return answer(method, params, w); } });
-  const bg = createBackground(w.chrome, w.port, { navigator: CHROME_NAV });
+  const bg = createBackground(w.chrome, w.port, { ...QUICK, navigator: CHROME_NAV });
   w.host(WAITING);
   return { w, bg, sent };
 }
@@ -99,7 +105,7 @@ async function shared(answer, opts) {
 // a shared tab whose command calls stay in flight (w.inflight) until the test answers them, and its first snapshot's refs
 async function heldShared() {
   const w = world();
-  const bg = createBackground(w.chrome, w.port, { navigator: CHROME_NAV });
+  const bg = createBackground(w.chrome, w.port, { ...QUICK, navigator: CHROME_NAV });
   w.host(WAITING);
   assert.equal((await bg.share(7, HUB, "projects/a", "K7Q2")).ok, true);
   const id = send(w, "snapshot");
@@ -122,21 +128,27 @@ test("click_hits_centre_of_ref", async (t) => {
   await t.test("into view, its box, then move, press and release at the centre, each call under the guard", async () => {
     const mark = w.calls("sendCommand").length, at = sent.length;
     assert.deepEqual(await run(w, "click", { ref: "e1" }), { id: nextId, ok: true, result: "clicked" });
-    // story BX9: the item's object and the main-frame check first; the hit test and where the click leads after the box
+    // story BX9: the item's object and the main-frame check first; the hit test and where the click leads after the box,
+    // and again once the mouse is there
     assert.deepEqual(sent.slice(at), [
       ["DOM.resolveNode", { backendNodeId: 12 }],
       CHECK("inTopDocument", 12),
       ["DOM.scrollIntoViewIfNeeded", { backendNodeId: 12 }],
       ["DOM.getBoxModel", { backendNodeId: 12 }],
+      DOC_READ,
+      ROOTS_READ,
       CHECK("hitTest", 12, [60, 40]),
       CHECK("clickTarget", 12, [60, 40]),
       [MOUSE, { type: "mouseMoved", x: 60, y: 40, button: "none", buttons: 0 }],
+      ROOTS_READ,
+      CHECK("hitTest", 12, [60, 40]),
+      CHECK("clickTarget", 12, [60, 40]),
       [MOUSE, { type: "mousePressed", x: 60, y: 40, button: "left", buttons: 1, clickCount: 1 }],
       [MOUSE, { type: "mouseReleased", x: 60, y: 40, button: "left", buttons: 0, clickCount: 1 }],
     ]);
     // the guard before the command and before each call; an act's answer is fixed text, so no check after the last
     assert.deepEqual(since(w, mark), [H, F, "DOM.resolveNode", H, F, CFO, H, F, "DOM.scrollIntoViewIfNeeded", H, F, "DOM.getBoxModel",
-      H, F, CFO, H, F, CFO, H, F, MOUSE, H, F, MOUSE, H, F, MOUSE]);
+      H, F, AX, H, F, TREE, H, F, CFO, H, F, CFO, H, F, MOUSE, H, F, TREE, H, F, CFO, H, F, CFO, H, F, MOUSE, H, F, MOUSE]);
   });
   await t.test("a click that moves the page (a link) still answers clicked", async () => {
     const answer = (m, p, wd) => {
@@ -153,7 +165,7 @@ test("click_hits_centre_of_ref", async (t) => {
     const at = sent2.length;
     assert.deepEqual(await run(w2, "click", { ref: ref2["Sign in"] }), { id: nextId, ok: false, error: "the page changed while the command ran; try again" });
     assert.deepEqual(sent2.slice(at).map(([m, p]) => p.type || m), ["DOM.resolveNode", CFO, "DOM.scrollIntoViewIfNeeded", "DOM.getBoxModel",
-      CFO, CFO, "mouseMoved"]);
+      AX, TREE, CFO, CFO, "mouseMoved"]);
   });
   await t.test("the centre of the box's content quad, wherever it is", async () => {
     const { w: w2, sent: sent2, ref: ref2 } = await shared((m, p, wd) => (m === "DOM.getBoxModel"
@@ -200,6 +212,8 @@ test("type_inserts_and_submits", async (t) => {
       ["DOM.resolveNode", { backendNodeId: 13 }],
       CHECK("inTopDocument", 13),
       ["DOM.focus", { backendNodeId: 13 }],
+      DOC_READ,
+      ROOTS_READ,
       CHECK("focusKind", 13),
       ["Input.insertText", { text: "a@b.test" }],
     ]);
@@ -207,9 +221,9 @@ test("type_inserts_and_submits", async (t) => {
   await t.test("with submit, Enter follows: key down, then key up", async () => {
     const at = sent.length;
     assert.deepEqual(await run(w, "type", { ref: ref.Email, text: "find me", submit: true }), { id: nextId, ok: true, result: "typed" });
-    assert.deepEqual(methods(sent, at), ["DOM.resolveNode", CFO, "DOM.focus", CFO, CFO, "Input.insertText", KEY, KEY]);
-    assert.deepEqual(sent[at + 4], CHECK("clickTarget", 13), "story BX9: where Enter sends the form, checked before the text");
-    assert.deepEqual(sent.slice(at + 5), [
+    assert.deepEqual(methods(sent, at), ["DOM.resolveNode", CFO, "DOM.focus", AX, TREE, CFO, CFO, "Input.insertText", KEY, KEY]);
+    assert.deepEqual(sent[at + 6], CHECK("clickTarget", 13), "story BX9: where Enter sends the form, checked before the text");
+    assert.deepEqual(sent.slice(at + 7), [
       ["Input.insertText", { text: "find me" }],
       [KEY, { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" }],
       [KEY, { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 }],
@@ -218,7 +232,7 @@ test("type_inserts_and_submits", async (t) => {
   await t.test("submit false: no Enter", async () => {
     const at = sent.length;
     assert.equal((await run(w, "type", { ref: ref.Email, text: "x", submit: false })).result, "typed");
-    assert.deepEqual(methods(sent, at), ["DOM.resolveNode", CFO, "DOM.focus", CFO, "Input.insertText"]);
+    assert.deepEqual(methods(sent, at), ["DOM.resolveNode", CFO, "DOM.focus", AX, TREE, CFO, "Input.insertText"]);
   });
   await t.test("text that is not a string, or too long, or a submit that is not true or false: refused, nothing sent", async () => {
     const at = sent.length;
@@ -228,7 +242,7 @@ test("type_inserts_and_submits", async (t) => {
       assert.equal(r.ok, false, JSON.stringify(args).slice(0, 80));
     }
     assert.equal((await run(w, "type", { ref: ref.Email, text: "x".repeat(10000) })).result, "typed", "10,000 characters is the most");
-    assert.deepEqual(methods(sent, at), ["DOM.resolveNode", CFO, "DOM.focus", CFO, "Input.insertText"]);
+    assert.deepEqual(methods(sent, at), ["DOM.resolveNode", CFO, "DOM.focus", AX, TREE, CFO, "Input.insertText"]);
   });
 });
 
@@ -241,7 +255,7 @@ test("password_field_refused", async (t) => {
     for (const submit of [false, true]) {
       const at = sent.length;
       assert.deepEqual(await run(w, "type", { ref: ref.Password, text: "hunter2", submit }), { id: nextId, ok: false, error: PASSWORD });
-      assert.deepEqual(methods(sent, at), ["DOM.resolveNode", CFO, "DOM.focus", CFO]);
+      assert.deepEqual(methods(sent, at), ["DOM.resolveNode", CFO, "DOM.focus", AX, TREE, CFO]);
     }
     assert.ok(!JSON.stringify(sent).includes("hunter2"), "the text never reached Chrome");
   });
@@ -254,7 +268,7 @@ test("password_field_refused", async (t) => {
       const r = await run(w2, "type", { ref: ref2.Email, text: "x", submit: true });
       assert.equal(r.ok, false, String(reply));
       assert.equal(r.error, "the field could not be checked", String(reply));
-      assert.deepEqual(methods(sent2, at), ["DOM.resolveNode", CFO, "DOM.focus", CFO], String(reply));
+      assert.deepEqual(methods(sent2, at), ["DOM.resolveNode", CFO, "DOM.focus", AX, TREE, CFO], String(reply));
     }
   });
   // the shipped check (story BX9's focusKind) on a page: checks.test.mjs, focus_checked_after_focus
@@ -268,7 +282,7 @@ test("press_key_table_only", async (t) => {
     assert.deepEqual(Object.keys(KEYS).sort(), Object.keys(TABLE).sort());
     assert.ok(Object.isFrozen(KEYS));
     // story BX9: before Enter, the document (the accessibility tree's root, DOM node 1) and where Enter sends from it
-    const ENTER_CHECK = [[AX, { depth: 1 }], ["DOM.resolveNode", { backendNodeId: 1 }], CHECK("clickTarget", 1)];
+    const ENTER_CHECK = [[AX, { depth: 1 }], ["DOM.resolveNode", { backendNodeId: 1 }], ROOTS_READ, CHECK("clickTarget", 1)];
     for (const [key, code] of Object.entries(TABLE)) {
       const at = sent.length;
       assert.deepEqual(await run(w, "press_key", { key }), { id: nextId, ok: true, result: "pressed" }, key);
@@ -306,7 +320,7 @@ test("press_key_table_only", async (t) => {
     for (const p of [DOWN, { ...DOWN, modifiers: 0 }, { type: "keyUp", key: "v" }, {}]) assert.doesNotThrow(() => checkCdp(KEY, p), JSON.stringify(p));
     // end to end: such a call never reaches Chrome
     const w2 = world({ send: () => ({}) });
-    const bg2 = createBackground(w2.chrome, w2.port, { navigator: CHROME_NAV, commands: Object.freeze({ raw: (ctx, a) => ctx.cdp(a.method, a.params) }) });
+    const bg2 = createBackground(w2.chrome, w2.port, { ...QUICK, navigator: CHROME_NAV, commands: Object.freeze({ raw: (ctx, a) => ctx.cdp(a.method, a.params) }) });
     w2.host(WAITING);
     await bg2.share(7, HUB, "projects/a", "K7Q2");
     for (const p of bad) {
@@ -422,8 +436,9 @@ test("navigate_checks_the_list", async (t) => {
 test("stop_ends_an_act", async (t) => {
   // the click's calls in order, each answered by the test, and Stop while one of them runs (story BX9's checks named)
   const steps = [["DOM.resolveNode", NODE12], [CFO, OK("top"), undefined, "inTopDocument"], ["DOM.scrollIntoViewIfNeeded", {}], ["DOM.getBoxModel", BOX],
-    [CFO, OK("ok"), undefined, "hitTest"], [CFO, OK("none"), undefined, "clickTarget"],
-    [MOUSE, {}, "mouseMoved"], [MOUSE, {}, "mousePressed"], [MOUSE, {}, "mouseReleased"]];
+    [AX, page()], [TREE, NO_ROOTS], [CFO, OK("ok"), undefined, "hitTest"], [CFO, OK("none"), undefined, "clickTarget"], [MOUSE, {}, "mouseMoved"],
+    [TREE, NO_ROOTS, undefined, "the second tree read"], [CFO, OK("ok"), undefined, "the second hitTest"], [CFO, OK("none"), undefined, "the second clickTarget"],
+    [MOUSE, {}, "mousePressed"], [MOUSE, {}, "mouseReleased"]];
   for (let stopAt = 0; stopAt < steps.length; stopAt++) {
     await t.test("Stop while " + (steps[stopAt][3] || steps[stopAt][2] || steps[stopAt][0]) + " runs", async () => {
       const { w, bg, ref } = await heldShared();
@@ -462,7 +477,7 @@ test("navigation_clears_refs", async (t) => {
   await t.test("a tab whose events can't be turned on is not shared", async () => {
     const w = world();
     w.enableError = "Not allowed";
-    const bg = createBackground(w.chrome, w.port, { navigator: CHROME_NAV });
+    const bg = createBackground(w.chrome, w.port, { ...QUICK, navigator: CHROME_NAV });
     w.host(WAITING);
     assert.deepEqual(await bg.share(7, HUB, "projects/a", "K7Q2"), { ok: false, error: "the tab was not shared: Not allowed" });
     assert.deepEqual(w.calls("detach"), [["detach", 7]]);
@@ -518,7 +533,7 @@ test("navigation_clears_refs", async (t) => {
       "Page.navigatedWithinDocument"]) {
       assert.throws(() => checkCdp(m, {}), /^Error: not allowed/, m);
     }
-    assert.equal(ALLOWED.length, 15, "the sent list is BX2's, unchanged");
+    assert.equal(ALLOWED.length, 18, "the sent list is BX2's, story BX9's DOM.describeNode and story BX12's two Network calls");
   });
 });
 
@@ -565,7 +580,7 @@ test("unclickable_and_dialog_refused", async (t) => {
     const { w, ref } = await heldShared();
     const id = send(w, "click", { ref: ref["Sign in"] });
     await settle();
-    for (const answer of [NODE12, OK("top"), {}, BOX, OK("ok"), OK("none"), {}]) { w.inflight.shift().resolve(answer); await settle(); }
+    for (const answer of [NODE12, OK("top"), {}, BOX, page(), NO_ROOTS, OK("ok"), OK("none"), {}, NO_ROOTS, OK("ok"), OK("none")]) { w.inflight.shift().resolve(answer); await settle(); }
     const pressed = w.inflight.shift();
     assert.equal(pressed.params.type, "mousePressed");
     const calls = w.calls("sendCommand").length;
@@ -590,9 +605,9 @@ test("unclickable_and_dialog_refused", async (t) => {
     const { w, ref } = await heldShared();
     const id = send(w, "click", { ref: ref["Sign in"] });
     await settle();
-    for (const answer of [NODE12, OK("top"), {}, BOX, OK("ok"), OK("none")]) { w.inflight.shift().resolve(answer); await settle(); }
+    for (const answer of [NODE12, OK("top"), {}, BOX, page(), NO_ROOTS, OK("ok"), OK("none"), {}, NO_ROOTS, OK("ok")]) { w.inflight.shift().resolve(answer); await settle(); }
     w.holdHistory = true;   // the check before mousePressed reads the history: Chrome holds it
-    w.inflight.shift().resolve({});
+    w.inflight.shift().resolve(OK("none"));
     await settle();
     const check = w.inflight.shift();
     assert.equal(check.method, "Page.getNavigationHistory");
@@ -626,14 +641,15 @@ function clocked({ held = false, answer = chrome, commands } = {}) {
   const timers = [];
   const w = world({ send: held ? null : (method, params) => { sent.push([method, params]); return answer(method, params, w); } });
   const bg = createBackground(w.chrome, w.port, { navigator: CHROME_NAV, commands, now: () => clock.ms,
-    setTimeout: (f, ms) => { const timer = { f, ms, cleared: false }; timers.push(timer); return timer; },
+    setTimeout: (f, ms) => { if (ms === 100) return void setImmediate(f); const timer = { f, ms, cleared: false }; timers.push(timer); return timer; },
     clearTimeout: (timer) => { if (timer) timer.cleared = true; } });
   w.host(WAITING);
   return { w, bg, sent, clock, timers };
 }
 // a held, clocked share and its first snapshot's refs
-// the item's object, the main-frame check, scroll into view, the box, the hit test, where it leads (story BX9), move, press, release
-const CLICK_ANSWERS = [NODE12, OK("top"), {}, BOX, OK("ok"), OK("none"), {}, {}, {}];
+// the item's object, the main-frame check, scroll into view, the box, the document, its tree, the hit test, where it leads,
+// move, those last three again (story BX9), press, release
+const CLICK_ANSWERS = [NODE12, OK("top"), {}, BOX, page(), NO_ROOTS, OK("ok"), OK("none"), {}, NO_ROOTS, OK("ok"), OK("none"), {}, {}];
 const SHOT = Object.freeze({ data: "iVBORw0KGgo=" });
 async function heldClocked() {
   const s = clocked({ held: true });
@@ -761,7 +777,7 @@ test("mouse_door_only_left_clicks", async (t) => {
   });
   await t.test("end to end: such an event never reaches Chrome", async () => {
     const w = world({ send: () => ({}) });
-    const bg = createBackground(w.chrome, w.port, { navigator: CHROME_NAV, commands: RAW });
+    const bg = createBackground(w.chrome, w.port, { ...QUICK, navigator: CHROME_NAV, commands: RAW });
     w.host(WAITING);
     assert.equal((await bg.share(7, HUB, "projects/a", "K7Q2")).ok, true);
     for (const p of bad) {
@@ -958,7 +974,7 @@ test("fixed_function_needs_an_item", async (t) => {
   });
   await t.test("end to end: such a call never reaches Chrome, and act.js's own calls still run", async () => {
     const w = world({ send: () => ({}) });
-    const bg = createBackground(w.chrome, w.port, { navigator: CHROME_NAV, commands: RAW });
+    const bg = createBackground(w.chrome, w.port, { ...QUICK, navigator: CHROME_NAV, commands: RAW });
     w.host(WAITING);
     assert.equal((await bg.share(7, HUB, "projects/a", "K7Q2")).ok, true);
     for (const params of [{ functionDeclaration: FIXED_FUNCTIONS.focusKind, executionContextId: 1 },

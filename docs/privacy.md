@@ -1,7 +1,7 @@
 # ADE Browser privacy policy
 
 ADE Browser is an extension for Chrome and Brave. It lets an ADE agent read and act in one tab you share. This policy
-covers the extension, and says plainly where what it reads can go next. Last changed 2026-12-19.
+covers the extension, and says plainly where what it reads can go next. Last changed 2026-12-23.
 
 ## What it reads
 Only a tab you share, only while it is shared, and only on the sites you allowed for that folder. When your ADE agent
@@ -16,6 +16,10 @@ structure can include them.
 It also reads the shared tab's address, to check it against the sites you allowed, and tells the ADE hub its site when
 you share it. The store counts this as web history; ADE Browser keeps none. When you click its button, the popup reads
 the address of the tab you are on, to show its site; that stays in the browser unless you share the tab.
+
+While a tab is shared, Chrome also reports that tab's requests to the extension. That comes with the setting that stops a
+site's service worker from getting round your allowed sites. ADE Browser discards these reports unread: it keeps none and
+sends none.
 
 The browser's debugger bar ("started debugging this browser") shows the whole time a tab is shared. Cancel on that
 bar, Stop in the popup, closing the tab or locking the screen ends the share.
@@ -36,7 +40,21 @@ in the popup deletes it from the list; removing the extension deletes the list.
 - It never sends anything to a server of ours. We run no server for it.
 - It keeps no browsing history.
 - It does not sell or share your data.
-- It never reads a tab you did not share, and the share pauses when the shared tab leaves your allowed sites.
+- It never reads a tab you did not share.
+
+## What a shared tab can open
+While you share a tab, it can open only the sites you allowed; the browser blocks any other. For a few seconds after your
+agent acts, new tabs are held to the same list, and a tab the shared page opens is closed. Stop the share to go elsewhere.
+
+This is about what the tab opens, not every byte that leaves it:
+- A page you allowed still loads its own images, scripts and frames, from any site, as it does without ADE Browser.
+- A link can still open another site inside a frame of the page.
+- A tab that was already open is not held, even one the shared page opened. If the page still controls that tab, a
+  click by your agent can send it to another site.
+- If the shared page opens a new tab on a site that has a service worker, that worker can still make one request before
+  the tab is closed.
+- The browser may connect to a site before the block stops the request. The site then sees a connection, not the page's
+  address or anything you typed.
 
 ## Contact
 Questions and reports: https://github.com/better-ade/ade-browser-extension/issues

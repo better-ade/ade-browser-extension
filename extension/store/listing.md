@@ -19,7 +19,9 @@ ADE there is nothing for it to connect to.
 It works only in a tab you share:
 - When your agent needs a browser, it asks for a tab and shows a short code. Open ADE Browser's popup on the tab, check
   the code, and share it.
-- You allow each site for each folder. If the shared tab moves to a site you did not allow, the share pauses.
+- You allow each site for each folder. While a tab is shared, it can open only those sites. Stop the share to go
+  elsewhere. A tab that was already open is not held, even one the shared page opened: a click can send that one to
+  another site.
 - While a tab is shared, the button's badge reads ADE and the browser shows its "started debugging this browser" bar.
 - Stop in the popup ends the share at once. So do closing the tab, Cancel on the browser's bar and locking the screen.
   Five idle minutes end it too.
@@ -68,6 +70,12 @@ or share it. It gives no access to any other tab.
 To end the share when the screen locks or the computer has been idle for five minutes, so an agent does not keep a tab
 while you are away.
 
+### declarativeNetRequest
+To keep the shared tab on the sites you allowed. While you share a tab, the browser blocks that tab from opening any
+other site. For a few seconds after your agent acts, new tabs are held to the same list. The rules are removed when the
+share ends. They do not stop a page's own images, frames and scripts, or one request that a site's service worker makes
+for a new tab, which is then closed. A tab that was already open is not held, even one the shared page opened.
+
 ## Remote code
 No. All of ADE Browser's code is in the package. It loads no code from elsewhere and runs no code it is sent.
 
@@ -77,7 +85,9 @@ Data usage, one answer for each kind of data the dashboard lists:
   your ADE agent asks. A screenshot also shows any frames the page embeds from other sites.
 - Web history: Yes. The shared tab's address, read to check it against the sites you allowed; its site goes to the ADE
   hub with the share. It keeps no history and reads no other tab's address.
-- User activity: No. It does not watch your clicks, keys, scrolling or network traffic.
+- User activity: No. It does not watch your clicks, keys or scrolling. While a tab is shared, Chrome reports that tab's
+  requests to the extension, because the setting that stops a site's service worker from getting round the list needs
+  it. ADE Browser discards these reports unread: it keeps none and sends none.
 - Personally identifiable information: No, not as such. If a page you share shows it, it is part of that page's
   website content.
 - Health information: No, not as such; as above.

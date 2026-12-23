@@ -5,6 +5,7 @@
 // in the main frame, nothing covers it, every link or form address the click or Enter may follow stays in the tab and on
 // the folder's list (ctx.allowed), and the field focus went to takes no secret. Once its checks pass, an act calls
 // ctx.checked(): a main-frame navigation from then on refuses its next call. An answer that is not the check's: refused.
+// The checks see into closed shadow roots, which CDP finds (closedRoots); a page whose roots can't all be found: refused.
 import { FIXED_FUNCTIONS } from "./cdp-policy.js";
 
 const NOT_VISIBLE = "that item is not visible; take a new snapshot";
@@ -21,6 +22,11 @@ const FOCUS = Object.freeze({ password: PASSWORD, "secret-field": SECRET_FIELD, 
 // a link or form target that keeps the act in the shared tab (the extension acts in the main frame only)
 const SAME_TAB = Object.freeze(["", "_self", "_top", "_parent"]);
 const MAX_ADDRESSES = 100;
+// closed shadow roots: at most this many, found in at most this many reads of this depth (Chrome fails a read of a tree
+// some 160 deep)
+const MAX_CLOSED = 100;
+const MAX_READS = 50;
+const READ_DEPTH = 80;
 const MAX_TEXT = 10000;
 const MAX_URL = 8192;
 const MAX_VALUES = 100;
@@ -68,11 +74,13 @@ function answered(r) {
   return typeof v === "string" ? v : undefined;
 }
 
-// story BX9: one of the checks, run on the item (the click point its only input); its answer, any value, or undefined
-// when it threw or Chrome refused it
-async function check(ctx, objectId, name, at) {
+// story BX9: one of the checks, run on the item (its only inputs the click point and the page's closed shadow roots); its
+// answer, any value, or undefined when it threw or Chrome refused it
+async function check(ctx, objectId, name, at, roots = []) {
   const params = { objectId, functionDeclaration: FIXED_FUNCTIONS[name], returnByValue: true };
-  if (at) params.arguments = [{ value: at.x }, { value: at.y }];
+  if (at || roots.length > 0) {
+    params.arguments = [{ value: at ? at.x : null }, { value: at ? at.y : null }, ...roots.map((id) => ({ objectId: id }))];
+  }
   let r = null;
   try { r = await ctx.cdp("Runtime.callFunctionOn", params); } catch (e) { return undefined; }
   if (!r || typeof r !== "object" || r.exceptionDetails !== undefined) return undefined;
@@ -88,16 +96,16 @@ async function inMainFrame(ctx, objectId) {
 }
 
 // what is at the click's point is the item, or inside it
-async function nothingCovers(ctx, objectId, at) {
-  const hit = await check(ctx, objectId, "hitTest", at);
+async function nothingCovers(ctx, objectId, at, roots) {
+  const hit = await check(ctx, objectId, "hitTest", at, roots);
   if (hit === "ok") return;
   throw new Error(hit === "covered" || hit === "frame" ? COVERED : UNCHECKED);
 }
 
 // every address a click at the point (or Enter where focus is, with no point) may follow: in this tab, and resolved
 // here, against the page's base, to an http or https site on the folder's list
-async function landsOnList(ctx, objectId, at) {
-  const v = await check(ctx, objectId, "clickTarget", at);
+async function landsOnList(ctx, objectId, at, roots) {
+  const v = await check(ctx, objectId, "clickTarget", at, roots);
   if (v === "none") return;
   if (v === "frame") throw new Error(OTHER_FRAME);
   if (!Array.isArray(v) || v[0] !== "go" || v.length < 4 || v.length % 2 !== 0 || v.length > 2 + 2 * MAX_ADDRESSES
@@ -125,8 +133,48 @@ async function objectOf(ctx, node) {
   return id;
 }
 
-// in the main frame, into view, its box, nothing over its centre, where it leads; then move, press and release at its
-// centre; no box, no event
+// the main frame's document: the accessibility tree's root names it
+async function documentNode(ctx) {
+  let tree = null;
+  try { tree = await ctx.cdp("Accessibility.getFullAXTree", { depth: 1 }); } catch (e) { tree = null; }
+  const all = tree && typeof tree === "object" && Array.isArray(tree.nodes) ? tree.nodes : [];
+  const root = all.find((n) => n && typeof n === "object" && n.parentId === undefined);
+  const doc = root ? root.backendDOMNodeId : undefined;
+  if (!Number.isInteger(doc)) throw new Error(UNCHECKED);
+  return doc;
+}
+
+// the closed shadow roots in the document (not in its frames, nor Chrome's own controls), as objects the checks take.
+// A page's script can't tell a closed root from none, so without this every custom element would have to be refused
+async function closedRoots(ctx, doc) {
+  const found = [];
+  const unread = [doc];
+  for (let reads = 0; unread.length > 0; reads += 1) {
+    if (reads === MAX_READS) throw new Error(UNCHECKED);
+    let r = null;
+    try { r = await ctx.cdp("DOM.describeNode", { backendNodeId: unread.pop(), depth: READ_DEPTH, pierce: true }); } catch (e) { r = null; }
+    const nodes = [r && typeof r === "object" ? r.node : undefined];
+    while (nodes.length > 0) {
+      const n = nodes.pop();
+      if (!n || typeof n !== "object" || !Number.isInteger(n.backendNodeId)) throw new Error(UNCHECKED);
+      if (n.shadowRootType === "closed") found.push(n.backendNodeId);
+      const children = Array.isArray(n.children) ? n.children : [];
+      if (children.length === 0 && n.childNodeCount > 0) unread.push(n.backendNodeId);   // below this read's depth
+      for (const c of children) nodes.push(c);
+      for (const s of Array.isArray(n.shadowRoots) ? n.shadowRoots : []) if (!s || s.shadowRootType !== "user-agent") nodes.push(s);
+    }
+  }
+  const ids = [...new Set(found)];
+  if (ids.length > MAX_CLOSED) throw new Error(UNCHECKED);
+  const roots = [];
+  for (const id of ids) {
+    try { roots.push(await objectOf(ctx, id)); } catch (e) { throw new Error(UNCHECKED); }
+  }
+  return roots;
+}
+
+// in the main frame, into view, its box, nothing over its centre, where it leads; then move, the same two checks again
+// (the page may show something else under the mouse), press and release at its centre; no box, no event
 async function click(ctx, args) {
   const node = ctx.node(argsOf(args).ref);
   const objectId = await objectOf(ctx, node);
@@ -136,11 +184,17 @@ async function click(ctx, args) {
   try { box = await ctx.cdp("DOM.getBoxModel", { backendNodeId: node }); } catch (e) { box = null; }
   const at = centreOf(box);
   if (!at) throw new Error(NOT_VISIBLE);
-  await nothingCovers(ctx, objectId, at);
-  await landsOnList(ctx, objectId, at);
+  const doc = await documentNode(ctx);
+  const landing = async () => {
+    const roots = await closedRoots(ctx, doc);
+    await nothingCovers(ctx, objectId, at, roots);
+    await landsOnList(ctx, objectId, at, roots);
+  };
+  await landing();
   ctx.checked();
   const { x, y } = at;
   await ctx.cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "none", buttons: 0 });
+  await landing();
   await ctx.cdp("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 });
   await ctx.cdp("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1 });
   return "clicked";
@@ -156,26 +210,22 @@ async function type(ctx, args) {
   const objectId = await objectOf(ctx, node);
   await inMainFrame(ctx, objectId);
   try { await ctx.cdp("DOM.focus", { backendNodeId: node }); } catch (e) { throw new Error(FIELD); }
-  const kind = await check(ctx, objectId, "focusKind");
+  const roots = await closedRoots(ctx, await documentNode(ctx));
+  const kind = await check(ctx, objectId, "focusKind", null, roots);
   if (kind !== "ok") throw new Error(typeof kind === "string" && Object.prototype.hasOwnProperty.call(FOCUS, kind) ? FOCUS[kind] : FIELD);
-  if (submit === true) await landsOnList(ctx, objectId);
+  if (submit === true) await landsOnList(ctx, objectId, null, roots);
   ctx.checked();
   await ctx.cdp("Input.insertText", { text });
   if (submit === true) await sendKey(ctx, KEYS.Enter);
   return "typed";
 }
 
-// story BX9: before Enter, where focus is leads only to listed sites; the accessibility tree's root names the document
+// story BX9: before Enter, where focus is leads only to listed sites
 async function enterLandsOnList(ctx) {
-  let tree = null;
-  try { tree = await ctx.cdp("Accessibility.getFullAXTree", { depth: 1 }); } catch (e) { tree = null; }
-  const all = tree && typeof tree === "object" && Array.isArray(tree.nodes) ? tree.nodes : [];
-  const root = all.find((n) => n && typeof n === "object" && n.parentId === undefined);
-  const doc = root ? root.backendDOMNodeId : undefined;
-  if (!Number.isInteger(doc)) throw new Error(UNCHECKED);
+  const doc = await documentNode(ctx);
   let objectId = null;
   try { objectId = await objectOf(ctx, doc); } catch (e) { throw new Error(UNCHECKED); }
-  await landsOnList(ctx, objectId);
+  await landsOnList(ctx, objectId, null, await closedRoots(ctx, doc));
   ctx.checked();
 }
 
