@@ -406,7 +406,7 @@ test("redirect_pauses", async (t) => {
   await settle();
   root = await openPopup(w);
   assert.match(root.textContent, /Paused: https:\/\/login\.other\.test is not on the list for projects\/a/);
-  assert.deepEqual(labels(root), ["Allow https://login.other.test for projects/a", "Remove https://example.test", "Stop"]);
+  assert.deepEqual(labels(root), ["Allow https://login.other.test for projects/a", "Remove https://example.test", "Allow any site for projects/a", "Stop"]);
   for (const cmd of ["read", "act"]) {
     assert.equal((await run(w, cmd)).error, NOT_ALLOWED("https://login.other.test"), cmd);
   }
@@ -451,7 +451,7 @@ test("redirect_pauses", async (t) => {
       await settle();
       const root = await openPopup(w);
       assert.match(root.textContent, /Paused: this page is not on the list for projects\/a/, page);
-      assert.deepEqual(labels(root), ["Remove https://example.test", "Stop"], "nothing to allow");
+      assert.deepEqual(labels(root), ["Remove https://example.test", "Allow any site for projects/a", "Stop"], "nothing to allow");
       assert.equal((await run(w, "read")).error, NOT_ALLOWED("this page"));
     }
   });
@@ -519,7 +519,7 @@ test("remove_takes_effect_now", async () => {
   await bg.share(7, HUB, "projects/a", "K7Q2");
   assert.equal((await run(w, "read")).ok, true);
   const root = await openPopup(w);
-  assert.deepEqual(labels(root), ["Remove https://example.test", "Remove https://docs.test", "Stop"]);
+  assert.deepEqual(labels(root), ["Remove https://example.test", "Remove https://docs.test", "Allow any site for projects/a", "Stop"]);
   // the person removes the site the tab is on
   findAll(root, "button")[0].click();
   await settle();
@@ -545,7 +545,7 @@ test("remove_takes_effect_now", async () => {
   findAll(root2, "button")[1].click();
   await settle();
   assert.deepEqual(w2.store.get(KEY), ["https://example.test", "https://wiki.test"]);
-  assert.deepEqual(labels(root2), ["Remove https://example.test", "Remove https://wiki.test", "Stop"]);
+  assert.deepEqual(labels(root2), ["Remove https://example.test", "Remove https://wiki.test", "Allow any site for projects/a", "Stop"]);
   findAll(root2, "button")[1].click();
   await settle();
   assert.deepEqual(w2.store.get(KEY), ["https://example.test"]);

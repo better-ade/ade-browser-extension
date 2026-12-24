@@ -14,7 +14,7 @@ command -v openssl >/dev/null 2>&1 || fail "openssl is needed: the gate's tests 
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT; out="$T/ext-tests.tap"
 # node 22 and newer take the arguments as globs, not a folder: the shell names each test file
 node --test --test-reporter=tap extension/test/*.test.mjs >"$out" 2>&1 || { cat "$out" >&2; fail "the extension's node tests failed"; }
-# stories BX1, BX2, BX5, BX5a, BX6, BX6a, BX9, BX11, BX12 and BX15: each acceptance criterion is one top-level test by that name, and it passed
+# stories BX1, BX2, BX5, BX5a, BX6, BX6a, BX9, BX11, BX12, BX15 and BX17: each acceptance criterion is one top-level test by that name, and it passed
 for name in manifest_is_minimal share_attaches_one_tab badge_shows_driving stop_detaches_at_once closed_or_cancelled_stops \
   cdp_policy_allowlist no_dynamic_code_and_one_cdp_door no_private_key idle_or_lock_stops code_and_hello \
   site_added_only_from_popup share_needs_allowed_origin command_refused_off_list navigate_target_checked redirect_pauses \
@@ -29,7 +29,9 @@ for name in manifest_is_minimal share_attaches_one_tab badge_shows_driving stop_
   pack_builds_zip pack_strips_key pack_refuses_secrets listing_complete privacy_policy_present store_assets_sized \
   gate_same_tab gate_redirects gate_new_tabs gate_service_worker_same_tab gate_exact_origins gate_exact_origins_in_chrome \
   gate_person_browsing gate_before_input gate_recovers gate_recovers_in_chrome gate_cleared gate_cleared_in_chrome \
-  gate_words gate_needs_chrome allow_shares_in_one_click; do
+  gate_words gate_needs_chrome allow_shares_in_one_click \
+  any_site_off_by_default any_site_only_from_popup any_site_per_folder any_site_lifts_the_list any_site_browser_rules \
+  any_site_off_takes_effect_now any_site_other_guards_stay any_site_popup any_site_words any_site_in_chrome; do
   grep -qE "^ok [0-9]+ - $name\$" "$out" || { cat "$out" >&2; fail "no passing extension test named $name"; }
 done
 grep -qE "^# fail 0$" "$out" || { cat "$out" >&2; fail "the extension's node tests report failures"; }

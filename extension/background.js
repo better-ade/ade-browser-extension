@@ -146,13 +146,15 @@ export function createBackground(chrome, port, opts = {}) {
     return { shared: s, waiting: waiting.map((e) => ({ ...e })), ended };
   }
 
-  // the popup's view (story BX2): the state, each folder's sites, and whether the shared tab is off its list
+  // the popup's view (story BX2): the state, each folder's sites and "any site" switch (BX17), and whether the shared tab
+  // is off what the folder allows
   async function view() {
     const v = state();
-    v.waiting = await Promise.all(v.waiting.map(async (e) => ({ ...e, sites: await sites.list(e.hub, e.folder) })));
+    const of = async (e) => ({ sites: await sites.list(e.hub, e.folder), anySite: await sites.anySite(e.hub, e.folder) });
+    v.waiting = await Promise.all(v.waiting.map(async (e) => ({ ...e, ...(await of(e)) })));
     if (v.shared) {
-      v.shared.sites = await sites.list(v.shared.hub, v.shared.folder);
-      v.shared.paused = v.shared.origin === null || !v.shared.sites.includes(v.shared.origin);
+      Object.assign(v.shared, await of(v.shared));
+      v.shared.paused = !(await sites.allowed(v.shared.hub, v.shared.folder, v.shared.origin));
     }
     return v;
   }
@@ -605,12 +607,13 @@ export function createBackground(chrome, port, opts = {}) {
     if (msg.type === undefined && (typeof msg.id === "number" || typeof msg.id === "string")) dispatch(msg);
   }
 
-  // story BX2: the person allows a site for a folder an agent session is waiting on, or the shared one
-  function allow(m) {
+  // story BX2: the person allows a site for a folder an agent session is waiting on, or the shared one. Story BX17: so
+  // too with "any site", which the person switches on or off
+  function allow(m, change = () => sites.add(m.hub, m.folder, m.origin)) {
     const known = waiting.some((e) => e.hub === m.hub && e.folder === m.folder)
       || (shared !== null && shared.hub === m.hub && shared.folder === m.folder);
     if (!known) return Promise.resolve({ ok: false, error: "no agent session is waiting for that folder" });
-    return sites.add(m.hub, m.folder, m.origin).then(followList).then(() => ({ ok: true }));
+    return change().then(followList).then(() => ({ ok: true }));
   }
 
   // story BX12: the gate's rules follow the list before the popup is answered; when they can't, the share ends
@@ -630,6 +633,7 @@ export function createBackground(chrome, port, opts = {}) {
     else if (msg.type === "share") work = share(msg.tabId, msg.hub, msg.folder, msg.code);
     else if (msg.type === "stop") work = stop("person").then((was) => ({ ok: true, stopped: was }));
     else if (msg.type === "allow") work = allow(msg);
+    else if (msg.type === "any_site") work = allow(msg, () => sites.setAnySite(msg.hub, msg.folder, msg.on));
     else if (msg.type === "remove") work = sites.remove(msg.hub, msg.folder, msg.origin).then(followList).then(() => ({ ok: true }));
     else return false;
     work.then(sendResponse, (e) => sendResponse({ ok: false, error: String((e && e.message) || e) }));

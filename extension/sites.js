@@ -1,5 +1,7 @@
 // The sites the person allowed (story BX2): one list of exact origins for each folder of each hub, kept in
 // chrome.storage.local under "<hub id>|<folder>". Only the popup changes a list; the service worker checks it.
+// Story BX17: the folder's "any site" switch, under "|any|<hub id>|<folder>" (no list key starts with "|"), off unless it
+// holds true; while on, every http and https origin is allowed for that folder, and the list is kept as it is.
 
 // the origin of an http or https address, or null for anything else (chrome:, file:, data:, javascript:, about: ...)
 export function originOf(url) {
@@ -29,19 +31,34 @@ export function createSites(storage) {
     queue = run.catch(() => {});
     return run;
   }
-  async function read(key) {
-    const got = await storage.get(key);
-    const list = got && Object.prototype.hasOwnProperty.call(got, key) ? got[key] : null;
-    return Array.isArray(list) ? list.filter(isOrigin) : [];
-  }
+  const own = (got, key) => (got && Object.prototype.hasOwnProperty.call(got, key) ? got[key] : null);
+  const listIn = (got, key) => { const v = own(got, key); return Array.isArray(v) ? v.filter(isOrigin) : []; };
+  const read = async (key) => listIn(await storage.get(key), key);
+  const flag = (key) => "|any|" + key;
   function list(hub, folder) {
     const key = keyOf(hub, folder);
     if (key === null) return Promise.resolve([]);
     return inTurn(() => read(key));
   }
+  function anySite(hub, folder) {
+    const key = keyOf(hub, folder);
+    if (key === null) return Promise.resolve(false);
+    return inTurn(async () => own(await storage.get(flag(key)), flag(key)) === true);
+  }
+  function setAnySite(hub, folder, on) {
+    const key = keyOf(hub, folder);
+    if (key === null) return Promise.reject(new Error("no list for that folder"));
+    if (typeof on !== "boolean") return Promise.reject(new Error("any site is switched on or off"));
+    return inTurn(() => (on ? storage.set({ [flag(key)]: true }) : storage.remove(flag(key))));
+  }
+  // one read for the switch and the list, so a change can't land between them
   async function allowed(hub, folder, origin) {
-    if (!isOrigin(origin)) return false;
-    return (await list(hub, folder)).includes(origin);
+    const key = keyOf(hub, folder);
+    if (key === null || !isOrigin(origin)) return false;
+    return inTurn(async () => {
+      const got = await storage.get([flag(key), key]);
+      return own(got, flag(key)) === true || listIn(got, key).includes(origin);
+    });
   }
   function add(hub, folder, origin) {
     const key = keyOf(hub, folder);
@@ -64,5 +81,5 @@ export function createSites(storage) {
       else await storage.set({ [key]: left });
     });
   }
-  return Object.freeze({ list, allowed, add, remove });
+  return Object.freeze({ list, allowed, add, remove, anySite, setAnySite });
 }

@@ -1,10 +1,11 @@
 # ADE Browser privacy policy
 
 ADE Browser is an extension for Chrome and Brave. It lets an ADE agent read and act in one tab you share. This policy
-covers the extension, and says plainly where what it reads can go next. Last changed 2026-12-23.
+covers the extension, and says plainly where what it reads can go next. Last changed 2026-12-24.
 
 ## What it reads
-Only a tab you share, only while it is shared, and only on the sites you allowed for that folder. When your ADE agent
+Only a tab you share, only while it is shared, and only on the sites you allowed for that folder, or on any site while you
+have "any site" switched on for it (see below). When your ADE agent
 asks, ADE Browser reads that tab's:
 - text;
 - structure: the page's accessibility tree, such as its headings, links and buttons;
@@ -13,7 +14,8 @@ asks, ADE Browser reads that tab's:
 A page can embed frames from other sites, such as ads or videos. A screenshot shows them, and the page's text and
 structure can include them.
 
-It also reads the shared tab's address, to check it against the sites you allowed, and tells the ADE hub its site when
+It also reads the shared tab's address, to check it against the sites you allowed (with "any site" on, to check it is
+http or https), and tells the ADE hub its site when
 you share it. The store counts this as web history; ADE Browser keeps none. When you click its button, the popup reads
 the address of the tab you are on, to show its site; that stays in the browser unless you share the tab.
 
@@ -33,8 +35,9 @@ example Anthropic), under your own account and that service's terms. Share a pag
 agent and that service to see it.
 
 ## What it keeps
-Only the list of sites you allowed for each folder, in the browser's local storage on your computer. Removing a site
-in the popup deletes it from the list; removing the extension deletes the list.
+Only the list of sites you allowed for each folder, and which folders you switched "any site" on for, in the browser's
+local storage on your computer. Removing a site in the popup deletes it from the list, switching "any site" off deletes
+that setting, and removing the extension deletes both.
 
 ## What it never does
 - It never sends anything to a server of ours. We run no server for it.
@@ -45,6 +48,13 @@ in the popup deletes it from the list; removing the extension deletes the list.
 ## What a shared tab can open
 While you share a tab, it can open only the sites you allowed; the browser blocks any other. For a few seconds after your
 agent acts, new tabs are held to the same list, and a tab the shared page opens is closed. Stop the share to go elsewhere.
+
+**Any site.** The popup has a switch for each folder, "Allow any site for" that folder. It is off until you switch it
+on. While it is on, your list and the browser's block don't limit that folder's shared tab: it can open, and your agent
+can read and act on, any http or https site, including ones you are signed in to. A page's own text could then steer the
+agent to such a site, so watch the tab and press Stop if it goes somewhere you don't want. It stays on, for later shares
+too, until you switch it off; switching it off takes effect at once. The share code, Stop, the idle and lock ending, and
+the refusal to type passwords are the same either way.
 
 This is about what the tab opens, not every byte that leaves it:
 - A page you allowed still loads its own images, scripts and frames, from any site, as it does without ADE Browser.

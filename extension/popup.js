@@ -3,6 +3,7 @@
 // Story BX2: a folder shares only a site on its list; the popup offers Allow for the tab's site, lists the shared folder's
 // sites each with Remove, says that the tab can open only those (story BX12), and says when the shared tab is paused off its list.
 // Story BX15: on a site not on the list yet, one press allows it and shares the tab.
+// Story BX17: each folder's "any site" switch, off unless the person turned it on, said plainly while it is on.
 import { originOf } from "./sites.js";
 
 function str(v) { return typeof v === "string" ? v : ""; }
@@ -20,7 +21,9 @@ export function popupModel(state, tabOrigin = null) {
       folder: sh.folder, hub: str(sh.hub), hubName: str(sh.hubName) || str(sh.hub), code: str(sh.code),
       line: "Shared with " + sh.folder,
       origin, paused, pausedLine: paused ? "Paused: " + (origin || "this page") + " is not on the list for " + sh.folder : "",
-      only: "This tab can open only these sites. Stop to go elsewhere.",
+      anySite: sh.anySite === true,
+      anyLabel: (sh.anySite === true ? "Turn off any site for " : "Allow any site for ") + sh.folder,
+      only: sh.anySite === true ? "" : "This tab can open only these sites. Stop to go elsewhere.",
       allow: paused && origin ? "Allow " + origin + " for " + sh.folder : "",
       sites: origins(sh.sites).map((o) => ({ origin: o, label: "Remove " + o })),
     };
@@ -29,9 +32,11 @@ export function popupModel(state, tabOrigin = null) {
   const list = !shared && Array.isArray(s.waiting) ? s.waiting : [];
   const items = list.filter((e) => e && typeof e.folder === "string" && typeof e.hub === "string" && typeof e.code === "string")
     .map((e) => {
-      const allowed = here !== null && origins(e.sites).includes(here);
+      const anySite = e.anySite === true;
+      const allowed = here !== null && (anySite || origins(e.sites).includes(here));
       return { folder: e.folder, hub: e.hub, hubName: str(e.hubName) || str(e.hub), code: e.code,
         label: "Share this tab with " + e.folder,
+        anySite, anyLabel: (anySite ? "Turn off any site for " : "Allow any site for ") + e.folder,
         allowed, allow: here !== null && !allowed ? "Allow " + here + " for " + e.folder + " and share this tab" : "" };
     });
   return { shared, items, origin: here, error: str(s.error) };
@@ -51,6 +56,7 @@ export function render(doc, root, model, actions) {
       allow.addEventListener("click", () => actions.allow(sh.hub, sh.folder, sh.origin));
       parts.push(allow);
     }
+    if (sh.anySite) parts.push(el("p", "Any site is on: this tab can open any website, including ones you are signed in to."));
     if (sh.sites.length) {
       const ul = el("ul");
       for (const site of sh.sites) {
@@ -60,8 +66,12 @@ export function render(doc, root, model, actions) {
         li.append(remove);
         ul.append(li);
       }
-      parts.push(el("p", "Sites allowed for " + sh.folder + ":"), ul, el("p", sh.only));
+      parts.push(el("p", "Sites allowed for " + sh.folder + ":"), ul);
+      if (sh.only) parts.push(el("p", sh.only));
     }
+    const any = el("button", sh.anyLabel);
+    any.addEventListener("click", () => actions.anySite(sh.hub, sh.folder, !sh.anySite));
+    parts.push(any);
     const stop = el("button", "Stop");
     stop.addEventListener("click", () => actions.stop());
     parts.push(stop);
@@ -82,6 +92,16 @@ export function render(doc, root, model, actions) {
       parts.push(b);
     }
     parts.push(el("p", "Check that the code matches the one in the agent's message."));
+    // story BX17: after the share buttons, one switch for each folder; on a tab that can't be shared, only to turn it off
+    const switches = model.items.filter((item) => model.origin || item.anySite);
+    for (const item of switches) {
+      const b = el("button");
+      b.append(el("span", item.anyLabel), el("span", "Hub: " + item.hubName));
+      b.addEventListener("click", () => actions.anySite(item.hub, item.folder, !item.anySite));
+      if (item.anySite) parts.push(el("p", "Any site is on for " + item.folder + " (" + item.hubName + ")."));
+      parts.push(b);
+    }
+    if (switches.length) parts.push(el("p", "Any site lets that agent open and act on every website in the shared tab, including ones you are signed in to. It stays on until you turn it off."));
   } else {
     parts.push(el("p", "No agent session is waiting for a tab."));
   }
@@ -99,7 +119,7 @@ export async function createPopup({ chrome, document, root }) {
   async function refresh() {
     const [state, tab] = await Promise.all([ask({ type: "state" }), activeTab()]);
     const model = popupModel({ ...(state && typeof state === "object" ? state : {}), error }, originOf(tab && tab.url));
-    render(document, root, model, { share: onShare, stop: onStop, allow: onAllow, allowAndShare: onAllowAndShare, remove: onRemove });
+    render(document, root, model, { share: onShare, stop: onStop, allow: onAllow, allowAndShare: onAllowAndShare, remove: onRemove, anySite: onAnySite });
   }
   // shown: the origin the pressed button named (story BX15); a tab that has left it is not shared
   async function onShare(item, shown = null) {
@@ -132,6 +152,13 @@ export async function createPopup({ chrome, document, root }) {
     error = "";
     const r = await ask({ type: "remove", hub, folder, origin });
     if (!r || !r.ok) error = (r && typeof r.error === "string" && r.error) || "the site was not removed";
+    await refresh();
+  }
+  // story BX17: `on` is what the pressed button said
+  async function onAnySite(hub, folder, on) {
+    error = "";
+    const r = await ask({ type: "any_site", hub, folder, on });
+    if (!r || !r.ok) error = (r && typeof r.error === "string" && r.error) || "any site was not changed";
     await refresh();
   }
   async function onStop() {
