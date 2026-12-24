@@ -156,7 +156,17 @@ test("allow_shares_in_one_click", async (t) => {
     await settle();
     assert.deepEqual(w.store.get(KEY), ["https://example.test"]);
     assert.deepEqual(w.calls("attach"), []);
-    assert.ok(root.textContent.includes(NOT_ALLOWED("https://moved.test")));
+    assert.ok(root.textContent.includes("the tab moved to another site; it was not shared"));
+  });
+  await t.test("the tab moved to another site already on the list: that site is not shared in its place", async () => {
+    const { w, bg } = setup({ sites: { [KEY]: ["https://bank.test"] } });
+    const root = await openPopup(w);
+    w.page = "https://bank.test/";
+    findAll(root, "button")[0].click();
+    await settle();
+    assert.deepEqual(w.calls("attach"), []);
+    assert.equal(bg.state().shared, null);
+    assert.ok(root.textContent.includes("the tab moved to another site; it was not shared"));
   });
   await t.test("the code changed after the popup opened: nothing is shared", async () => {
     const { w } = setup();

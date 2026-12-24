@@ -101,9 +101,14 @@ export async function createPopup({ chrome, document, root }) {
     const model = popupModel({ ...(state && typeof state === "object" ? state : {}), error }, originOf(tab && tab.url));
     render(document, root, model, { share: onShare, stop: onStop, allow: onAllow, allowAndShare: onAllowAndShare, remove: onRemove });
   }
-  async function onShare(item) {
+  // shown: the origin the pressed button named (story BX15); a tab that has left it is not shared
+  async function onShare(item, shown = null) {
     error = "";
     const tab = await activeTab();
+    if (shown !== null && originOf(tab && tab.url) !== shown) {
+      error = "the tab moved to another site; it was not shared";
+      return refresh();
+    }
     const r = await ask({ type: "share", tabId: tab && tab.id, folder: item.folder, hub: item.hub, code: item.code });
     if (!r || !r.ok) error = (r && typeof r.error === "string" && r.error) || "the tab was not shared";
     await refresh();
@@ -119,7 +124,7 @@ export async function createPopup({ chrome, document, root }) {
   async function onAllowAndShare(item, origin) {
     error = "";
     const r = await ask({ type: "allow", hub: item.hub, folder: item.folder, origin });
-    if (r && r.ok) return onShare(item);
+    if (r && r.ok) return onShare(item, origin);
     error = (r && typeof r.error === "string" && r.error) || "the site was not allowed";
     await refresh();
   }
