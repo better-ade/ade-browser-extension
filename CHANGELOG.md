@@ -30,3 +30,5 @@
   new permission, `declarativeNetRequest`; the tests run in a real Chrome (story BX12).
 - `bin/pack` writes the Chrome Web Store zip (Brave installs from the same store). The listing, the privacy policy, the
   icons and the store pictures are in the repo (story BX11).
+- On a site a folder may not use yet, one press allows it and shares the tab; the button shows the site, the folder, the
+  hub and the code (story BX15).

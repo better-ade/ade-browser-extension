@@ -38,9 +38,11 @@ ADE Browser does nothing on its own: it needs ADE running on the same computer.
 2. In the hub, run `bin/browser extension install`. It puts ADE's native messaging host in place for Chrome and Brave.
 3. Start an agent session in ADE and ask the agent to open a site, for example https://example.com, in the browser. It
    asks for a tab and shows a short code.
-4. Open that site in a tab, click the ADE Browser button, and press "Allow https://example.com for <folder>".
-5. Check that the code matches the one in the agent's message, then press "Share this tab with <folder>". The badge
-   reads ADE, the browser shows its debugging bar, and the agent can read and act in that tab.
+4. Open that site in a tab, click the ADE Browser button, and check that the code
+   matches the one in the agent's message.
+5. Press "Allow https://example.com for <folder> and share this tab". The badge reads ADE, the browser shows its
+   debugging bar, and the agent can read and act in that tab. Next time, on a site already allowed, the button reads
+   "Share this tab with <folder>".
 6. Press Stop in the popup to end the share.
 
 ## Single purpose
@@ -51,8 +53,8 @@ ADE Browser asks for no host permissions and has no content scripts.
 
 ### debugger
 To read and act in the one tab you share, ADE Browser attaches the browser's debugger to that tab only, after you
-press Share. Every call goes through a fixed list of allowed methods, and each command is checked against the sites you
-allowed. The browser shows its "started debugging this browser" bar the whole time; Cancel there ends the share.
+press a button that says it shares the tab. Every call goes through a fixed list of allowed methods, and each command is
+checked against the sites you allowed. The browser shows its "started debugging this browser" bar the whole time; Cancel there ends the share.
 
 ### storage
 To keep the list of sites you allowed for each folder, in the browser's local storage on your computer. Nothing else is

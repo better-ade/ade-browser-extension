@@ -2,6 +2,7 @@
 // Folder and hub names come from the host: they go in through textContent only, never as markup.
 // Story BX2: a folder shares only a site on its list; the popup offers Allow for the tab's site, lists the shared folder's
 // sites each with Remove, says that the tab can open only those (story BX12), and says when the shared tab is paused off its list.
+// Story BX15: on a site not on the list yet, one press allows it and shares the tab.
 import { originOf } from "./sites.js";
 
 function str(v) { return typeof v === "string" ? v : ""; }
@@ -31,7 +32,7 @@ export function popupModel(state, tabOrigin = null) {
       const allowed = here !== null && origins(e.sites).includes(here);
       return { folder: e.folder, hub: e.hub, hubName: str(e.hubName) || str(e.hub), code: e.code,
         label: "Share this tab with " + e.folder,
-        allowed, allow: here !== null && !allowed ? "Allow " + here + " for " + e.folder : "" };
+        allowed, allow: here !== null && !allowed ? "Allow " + here + " for " + e.folder + " and share this tab" : "" };
     });
   return { shared, items, origin: here, error: str(s.error) };
 }
@@ -72,8 +73,8 @@ export function render(doc, root, model, actions) {
         b.append(el("span", item.label), el("span", "Hub: " + item.hubName), el("span", "Code: " + item.code));
         b.addEventListener("click", () => actions.share(item));
       } else if (item.allow) {
-        b.append(el("span", item.allow), el("span", "Hub: " + item.hubName));
-        b.addEventListener("click", () => actions.allow(item.hub, item.folder, model.origin));
+        b.append(el("span", item.allow), el("span", "Hub: " + item.hubName), el("span", "Code: " + item.code));
+        b.addEventListener("click", () => actions.allowAndShare(item, model.origin));
       } else {   // not a site that can be allowed: shown, but it does nothing
         b.append(el("span", item.label), el("span", "Hub: " + item.hubName), el("span", "Code: " + item.code));
         b.setAttribute("disabled", "");
@@ -98,7 +99,7 @@ export async function createPopup({ chrome, document, root }) {
   async function refresh() {
     const [state, tab] = await Promise.all([ask({ type: "state" }), activeTab()]);
     const model = popupModel({ ...(state && typeof state === "object" ? state : {}), error }, originOf(tab && tab.url));
-    render(document, root, model, { share: onShare, stop: onStop, allow: onAllow, remove: onRemove });
+    render(document, root, model, { share: onShare, stop: onStop, allow: onAllow, allowAndShare: onAllowAndShare, remove: onRemove });
   }
   async function onShare(item) {
     error = "";
@@ -112,6 +113,14 @@ export async function createPopup({ chrome, document, root }) {
     error = "";
     const r = await ask({ type: "allow", hub, folder, origin });
     if (!r || !r.ok) error = (r && typeof r.error === "string" && r.error) || "the site was not allowed";
+    await refresh();
+  }
+  // story BX15: a site that was not allowed shares nothing; the share is checked again by the background, as any share is
+  async function onAllowAndShare(item, origin) {
+    error = "";
+    const r = await ask({ type: "allow", hub: item.hub, folder: item.folder, origin });
+    if (r && r.ok) return onShare(item);
+    error = (r && typeof r.error === "string" && r.error) || "the site was not allowed";
     await refresh();
   }
   async function onRemove(hub, folder, origin) {
