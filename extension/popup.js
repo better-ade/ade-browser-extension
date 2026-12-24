@@ -9,6 +9,13 @@ import { originOf } from "./sites.js";
 function str(v) { return typeof v === "string" ? v : ""; }
 function origins(v) { return Array.isArray(v) ? v.filter((o) => typeof o === "string") : []; }
 
+// story BX19
+function autoLabel(on, folder) { return (on ? "Turn off" : "Turn on") + " automation mode for " + folder; }
+function autoWarning(folder) {
+  return "Automation mode is on for " + folder + ": the agent opens and uses its own tabs on any website, signed in as you, "
+    + "without asking. It does not stop when you are away. Stop ends it.";
+}
+
 // tabOrigin: the origin of the tab the person clicked from (activeTab), or null
 export function popupModel(state, tabOrigin = null) {
   const s = state && typeof state === "object" ? state : {};
@@ -22,6 +29,8 @@ export function popupModel(state, tabOrigin = null) {
       line: "Shared with " + sh.folder,
       origin, paused, pausedLine: paused ? "Paused: " + (origin || "this page") + " is not on the list for " + sh.folder : "",
       anySite: sh.anySite === true,
+      automation: sh.automation === true,
+      autoLabel: autoLabel(sh.automation === true, sh.folder),
       anyLabel: (sh.anySite === true ? "Turn off any site for " : "Allow any site for ") + sh.folder,
       only: sh.anySite === true ? "" : "This tab can open only these sites. Stop to go elsewhere.",
       allow: paused && origin ? "Allow " + origin + " for " + sh.folder : "",
@@ -36,6 +45,7 @@ export function popupModel(state, tabOrigin = null) {
       const allowed = here !== null && (anySite || origins(e.sites).includes(here));
       return { folder: e.folder, hub: e.hub, hubName: str(e.hubName) || str(e.hub), code: e.code,
         label: "Share this tab with " + e.folder,
+        automation: e.automation === true, autoLabel: autoLabel(e.automation === true, e.folder),
         anySite, anyLabel: (anySite ? "Turn off any site for " : "Allow any site for ") + e.folder,
         allowed, allow: here !== null && !allowed ? "Allow " + here + " for " + e.folder + " and share this tab" : "" };
     });
@@ -72,6 +82,10 @@ export function render(doc, root, model, actions) {
     const any = el("button", sh.anyLabel);
     any.addEventListener("click", () => actions.anySite(sh.hub, sh.folder, !sh.anySite));
     parts.push(any);
+    if (sh.automation) parts.push(el("p", autoWarning(sh.folder)));
+    const auto = el("button", sh.autoLabel);
+    auto.addEventListener("click", () => actions.automation(sh.hub, sh.folder, !sh.automation));
+    parts.push(auto);
     const stop = el("button", "Stop");
     stop.addEventListener("click", () => actions.stop());
     parts.push(stop);
@@ -102,6 +116,14 @@ export function render(doc, root, model, actions) {
       parts.push(b);
     }
     if (switches.length) parts.push(el("p", "Any site lets that agent open and act on every website in the shared tab, including ones you are signed in to. It stays on until you turn it off."));
+    // story BX19: the automation switch, shown like the any-site one
+    for (const item of model.items) {
+      const b = el("button");
+      b.append(el("span", item.autoLabel), el("span", "Hub: " + item.hubName));
+      b.addEventListener("click", () => actions.automation(item.hub, item.folder, !item.automation));
+      if (item.automation) parts.push(el("p", autoWarning(item.folder)));
+      parts.push(b);
+    }
   } else {
     parts.push(el("p", "No agent session is waiting for a tab."));
   }
@@ -119,7 +141,7 @@ export async function createPopup({ chrome, document, root }) {
   async function refresh() {
     const [state, tab] = await Promise.all([ask({ type: "state" }), activeTab()]);
     const model = popupModel({ ...(state && typeof state === "object" ? state : {}), error }, originOf(tab && tab.url));
-    render(document, root, model, { share: onShare, stop: onStop, allow: onAllow, allowAndShare: onAllowAndShare, remove: onRemove, anySite: onAnySite });
+    render(document, root, model, { share: onShare, stop: onStop, allow: onAllow, allowAndShare: onAllowAndShare, remove: onRemove, anySite: onAnySite, automation: onAutomation });
   }
   // shown: the origin the pressed button named (story BX15); a tab that has left it is not shared
   async function onShare(item, shown = null) {
@@ -159,6 +181,13 @@ export async function createPopup({ chrome, document, root }) {
     error = "";
     const r = await ask({ type: "any_site", hub, folder, on });
     if (!r || !r.ok) error = (r && typeof r.error === "string" && r.error) || "any site was not changed";
+    await refresh();
+  }
+  // story BX19: `on` is what the pressed button said
+  async function onAutomation(hub, folder, on) {
+    error = "";
+    const r = await ask({ type: "automation", hub, folder, on });
+    if (!r || !r.ok) error = (r && typeof r.error === "string" && r.error) || "automation mode was not changed";
     await refresh();
   }
   async function onStop() {

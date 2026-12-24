@@ -229,6 +229,17 @@ async function enterLandsOnList(ctx) {
   ctx.checked();
 }
 
+async function focusTakesKeys(ctx) {
+  const doc = await documentNode(ctx);
+  let objectId = null;
+  try { objectId = await objectOf(ctx, doc); } catch (e) { throw new Error(FIELD); }
+  const kind = await check(ctx, objectId, "focusKind", null, await closedRoots(ctx, doc));
+  if (kind !== "ok" && kind !== "none" && kind !== "moved") {
+    throw new Error(typeof kind === "string" && Object.prototype.hasOwnProperty.call(FOCUS, kind) ? FOCUS[kind] : FIELD);
+  }
+  ctx.checked();
+}
+
 async function press_key(ctx, args) {
   const name = argsOf(args).key;
   let k = null;
@@ -236,6 +247,8 @@ async function press_key(ctx, args) {
   else if (typeof name === "string" && PRINTABLE.test(name)) k = { key: name, text: name };
   if (!k) throw new Error(ONE_KEY);
   if (name === "Enter") await enterLandsOnList(ctx);
+  // story BX19: with no prompt per key, a password must not be typed one key at a time
+  if (ctx.auto === true && k.code === undefined) await focusTakesKeys(ctx);
   if (k.code === undefined) {   // a printable character: its text on key down, nothing else
     await ctx.cdp("Input.dispatchKeyEvent", { type: "keyDown", key: name, text: name });
     await ctx.cdp("Input.dispatchKeyEvent", { type: "keyUp", key: name });

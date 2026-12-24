@@ -133,6 +133,8 @@ export function world({ attachError = null, detachError = null, send = null, sit
     action: { setBadgeText: async ({ text }) => { log.push(["badge", text]); w.badge = text; } },
     idle: { setDetectionInterval: (s) => { log.push(["idleInterval", s]); }, onStateChanged: ev.idle },
     tabs: {
+      create: async (props) => { log.push(["tabs.create", copy(props)]); const id = Math.max(7, ...w.tabs) + 1; w.tabs.push(id); return { id }; },
+      update: async (tabId, props) => { log.push(["tabs.update", tabId, copy(props)]); return { id: tabId }; },
       onRemoved: ev.removed,
       onUpdated: ev.updated,
       onCreated: ev.created,

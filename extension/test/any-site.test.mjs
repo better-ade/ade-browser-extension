@@ -258,10 +258,10 @@ test("any_site_popup", async (t) => {
   });
   await t.test("shared: off offers it; on says so instead of 'only these sites'", () => {
     const off = draw(sharedState({ anySite: false }));
-    assert.deepEqual(off.buttons.map((b) => b.textContent), ["Remove " + O, "Allow any site for projects/a", "Stop"]);
+    assert.deepEqual(off.buttons.map((b) => b.textContent), ["Remove " + O, "Allow any site for projects/a", "Turn on automation mode for projects/a", "Stop"]);
     assert.match(off.root.textContent, /This tab can open only these sites/);
     const on = draw(sharedState({ anySite: true }));
-    assert.deepEqual(on.buttons.map((b) => b.textContent), ["Remove " + O, "Turn off any site for projects/a", "Stop"]);
+    assert.deepEqual(on.buttons.map((b) => b.textContent), ["Remove " + O, "Turn off any site for projects/a", "Turn on automation mode for projects/a", "Stop"]);
     assert.match(on.root.textContent, /Any site is on: this tab can open any website, including ones you are signed in to\./);
     assert.doesNotMatch(on.root.textContent, /only these sites/);
     on.buttons[1].click();

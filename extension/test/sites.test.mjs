@@ -116,7 +116,7 @@ test("allow_shares_in_one_click", async (t) => {
     const { w, bg } = setup();
     const root = await openPopup(w);
     const b = findAll(root, "button");
-    assert.equal(b.length, 4, "a share button, then an any-site switch, for each folder");
+    assert.equal(b.length, 6, "a share button, then an any-site and an automation switch, for each folder");
     for (const [i, e] of WAITING.entries.entries()) {
       const text = b[i].textContent;
       assert.ok(text.startsWith("Allow https://example.test for " + e.folder + " and share this tab"), text);
@@ -131,7 +131,7 @@ test("allow_shares_in_one_click", async (t) => {
     assert.deepEqual(w.calls("attach"), [["attach", 7, "1.3"]]);
     assert.deepEqual(w.sent("shared"), [{ type: "shared", folder: "projects/a", hub: HUB, origin: "https://example.test", code: "K7Q2" }]);
     assert.equal(bg.state().shared.folder, "projects/a");
-    assert.deepEqual(findAll(root, "button").map((x) => x.textContent), ["Remove https://example.test", "Allow any site for projects/a", "Stop"]);
+    assert.deepEqual(findAll(root, "button").map((x) => x.textContent), ["Remove https://example.test", "Allow any site for projects/a", "Turn on automation mode for projects/a", "Stop"]);
   });
   await t.test("the site was not allowed: nothing is shared, and the popup says so", async () => {
     const { w, bg } = setup();
@@ -213,7 +213,7 @@ test("lists_are_per_hub_and_folder", async (t) => {
     const { w, bg } = setup({ sites: { [KEY]: ["https://example.test"] }, waiting });
     const root = await openPopup(w);
     const b = findAll(root, "button");
-    assert.equal(b.length, 4, "a share button, then an any-site switch, for each folder");
+    assert.equal(b.length, 6, "a share button, then an any-site and an automation switch, for each folder");
     assert.ok(b[0].textContent.startsWith("Share this tab with projects/a"), b[0].textContent);
     assert.ok(b[0].textContent.includes("Hub: hub-one"));
     assert.ok(b[1].textContent.startsWith("Allow https://example.test for projects/a"), b[1].textContent);

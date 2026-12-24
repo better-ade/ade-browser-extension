@@ -3,6 +3,9 @@
 // Story BX17: the folder's "any site" switch, under "|any|<hub id>|<folder>" (no list key starts with "|"), off unless it
 // holds true; while on, every http and https origin is allowed for that folder, and the list is kept as it is.
 
+// Story BX19: the folder's "automation mode" switch, under "|auto|<hub id>|<folder>", read the same way; while on, any
+// http or https origin is allowed too.
+
 // the origin of an http or https address, or null for anything else (chrome:, file:, data:, javascript:, about: ...)
 export function originOf(url) {
   if (typeof url !== "string") return null;
@@ -35,6 +38,7 @@ export function createSites(storage) {
   const listIn = (got, key) => { const v = own(got, key); return Array.isArray(v) ? v.filter(isOrigin) : []; };
   const read = async (key) => listIn(await storage.get(key), key);
   const flag = (key) => "|any|" + key;
+  const autoFlag = (key) => "|auto|" + key;
   function list(hub, folder) {
     const key = keyOf(hub, folder);
     if (key === null) return Promise.resolve([]);
@@ -51,13 +55,28 @@ export function createSites(storage) {
     if (typeof on !== "boolean") return Promise.reject(new Error("any site is switched on or off"));
     return inTurn(() => (on ? storage.set({ [flag(key)]: true }) : storage.remove(flag(key))));
   }
-  // one read for the switch and the list, so a change can't land between them
+  function automation(hub, folder) {
+    const key = keyOf(hub, folder);
+    if (key === null) return Promise.resolve(false);
+    return inTurn(async () => own(await storage.get(autoFlag(key)), autoFlag(key)) === true);
+  }
+  function setAutomation(hub, folder, on) {
+    const key = keyOf(hub, folder);
+    if (key === null) return Promise.reject(new Error("no list for that folder"));
+    if (typeof on !== "boolean") return Promise.reject(new Error("automation mode is switched on or off"));
+    return inTurn(() => (on ? storage.set({ [autoFlag(key)]: true }) : storage.remove(autoFlag(key))));
+  }
+  // any http or https site, by either switch: the gate then has no rules
+  async function open(hub, folder) {
+    return (await anySite(hub, folder)) || automation(hub, folder);
+  }
+  // one read for the switches and the list, so a change can't land between them
   async function allowed(hub, folder, origin) {
     const key = keyOf(hub, folder);
     if (key === null || !isOrigin(origin)) return false;
     return inTurn(async () => {
-      const got = await storage.get([flag(key), key]);
-      return own(got, flag(key)) === true || listIn(got, key).includes(origin);
+      const got = await storage.get([flag(key), autoFlag(key), key]);
+      return own(got, flag(key)) === true || own(got, autoFlag(key)) === true || listIn(got, key).includes(origin);
     });
   }
   function add(hub, folder, origin) {
@@ -81,5 +100,5 @@ export function createSites(storage) {
       else await storage.set({ [key]: left });
     });
   }
-  return Object.freeze({ list, allowed, add, remove, anySite, setAnySite });
+  return Object.freeze({ list, allowed, add, remove, anySite, setAnySite, automation, setAutomation, open });
 }

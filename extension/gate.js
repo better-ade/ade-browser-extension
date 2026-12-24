@@ -30,7 +30,7 @@ export function createGate(chrome, sites, { setTimer, clearTimer }) {
   async function apply() {
     const h = held;
     // story BX17: with "any site" on there is no rule; the tabs the shared tab opens are still closed, below
-    const addRules = h && !(await sites.anySite(h.owner.hub, h.owner.folder)) ? rulesFor({ tabId: h.owner.tabId,
+    const addRules = h && !(await sites.open(h.owner.hub, h.owner.folder)) ? rulesFor({ tabId: h.owner.tabId,
       children: [...h.children], others: h.others && [...h.others], origins: await sites.list(h.owner.hub, h.owner.folder) }) : [];
     const old = await chrome.declarativeNetRequest.getSessionRules();
     await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: old.map((r) => r.id), addRules });

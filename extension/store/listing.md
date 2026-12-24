@@ -25,9 +25,13 @@ It works only in a tab you share:
 - The one exception is "any site", a switch in the popup for one folder. It is off until you switch it on. While it is
   on, that folder's shared tab can open, and your agent can read and act on, any http or https site, including ones you
   are signed in to. It stays on until you switch it off.
+- The second is "automation mode", also a switch in the popup for one folder, off until you switch it on. While it is
+  on, your agent can open, switch and close its own tabs on any http or https site, signed in as you, without asking
+  before each click or key, and locking the screen or being away does not end the share. It never types into a password
+  field. It works only in the tab you shared and the tabs it opened itself. Stop switches it off and ends the share.
 - While a tab is shared, the button's badge reads ADE and the browser shows its "started debugging this browser" bar.
-- Stop in the popup ends the share at once. So do closing the tab, Cancel on the browser's bar and locking the screen.
-  Five idle minutes end it too.
+- Stop in the popup ends the share at once. So do closing the tab, Cancel on the browser's bar and, outside automation
+  mode, locking the screen or five idle minutes.
 
 While a tab is shared, your agent can read its text, its structure and screenshots, and act in it on the sites you
 allowed, or on any site while "any site" is on for that folder. ADE Browser sends what it reads only to the ADE hub on your computer. Your agent may then send it to the AI
