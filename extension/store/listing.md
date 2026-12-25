@@ -8,15 +8,15 @@ The text for the store's dashboard (story BX11). Brave installs from the same li
 is also the manifest's description, which the store shows from the package.
 
 ## Summary
-Lets your ADE agent read and act in one tab you share, on sites you allow. It needs ADE running on the same computer.
+Lets your ADE agent read and act in a tab you share, on sites you choose. It needs ADE running on the same computer.
 
 ## Description
-ADE Browser lets an ADE agent use one tab in your own Chrome or Brave while you watch.
+ADE Browser lets an ADE agent use a tab in your own Chrome or Brave while you watch.
 
 It does nothing without ADE on the same computer. It talks only to the ADE hub there, over native messaging; without
 ADE there is nothing for it to connect to.
 
-It works only in a tab you share:
+It works only in a tab you share (and, in automation mode, in tabs your agent opens itself):
 - When your agent needs a browser, it asks for a tab and shows a short code. Open ADE Browser's popup on the tab, check
   the code, and share it.
 - You allow each site for each folder. While a tab is shared, it can open only those sites. Stop the share to go
@@ -53,20 +53,21 @@ ADE Browser does nothing on its own: it needs ADE running on the same computer.
 6. Press Stop in the popup to end the share.
 
 ## Single purpose
-Let an ADE agent read and act only in a tab you share, on sites you allow, in your own Chrome or Brave. It does nothing without ADE on the same computer.
+Let an ADE agent read and act only in a tab you share, on sites you allow, in your own Chrome or Brave; while you switch automation mode on, also in tabs it opens itself, on any http or https site. It does nothing without ADE on the same computer.
 
 ## Permission justifications
 ADE Browser asks for no host permissions and has no content scripts.
 
 ### debugger
-To read and act in the one tab you share, ADE Browser attaches the browser's debugger to that tab only, after you
-press a button that says it shares the tab. Every call goes through a fixed list of allowed methods, and each command is
-checked against the sites you allowed (or, while you have "any site" switched on for that folder, checked to be http
-or https). The browser shows its "started debugging this browser" bar the whole time; Cancel there ends the share.
+To read and act in the one tab you share, ADE Browser attaches the browser's debugger to that tab, after you
+press a button that says it shares the tab, and, while you have automation mode on for that folder, to the tabs your
+agent opens itself. It attaches to no other tab. Every call goes through a fixed list of allowed methods, and each command is
+checked against the sites you allowed (or, while you have "any site" or automation mode switched on for that folder,
+checked to be http or https). The browser shows its "started debugging this browser" bar the whole time; Cancel there ends the share.
 
 ### storage
-To keep the list of sites you allowed for each folder, in the browser's local storage on your computer. Nothing else is
-stored but whether you switched "any site" on for a folder, and only the popup changes either.
+To keep the list of sites you allowed for each folder, in the browser's local storage on your computer. Besides that, only whether you
+switched "any site" or automation mode on for a folder is stored. Only the popup changes any of these.
 
 ### nativeMessaging
 To talk to the ADE hub on the same computer, through the native messaging host ADE installs. This is the only place ADE
@@ -78,15 +79,15 @@ or share it. It gives no access to any other tab.
 
 ### idle
 To end the share when the screen locks or the computer has been idle for five minutes, so an agent does not keep a tab
-while you are away.
+while you are away. Automation mode, which you switch on yourself, keeps the share running through both.
 
 ### declarativeNetRequest
 To keep the shared tab on the sites you allowed. While you share a tab, the browser blocks that tab from opening any
 other site. For a few seconds after your agent acts, new tabs are held to the same list. The rules are removed when the
 share ends. They do not stop a page's own images, frames and scripts, or one request that a site's service worker makes
 for a new tab, which is then closed. A tab that was already open is not held, even one the shared page opened.
-While you have "any site" switched on for the folder, no rules are set; a tab the shared page opens after an agent's
-act is still closed.
+While you have "any site" or automation mode switched on for the folder, no rules are set; a tab the shared page opens
+after an agent's act is still closed.
 
 ## Remote code
 No. All of ADE Browser's code is in the package. It loads no code from elsewhere and runs no code it is sent.
@@ -94,10 +95,12 @@ No. All of ADE Browser's code is in the package. It loads no code from elsewhere
 ## Privacy practices
 Data usage, one answer for each kind of data the dashboard lists:
 - Website content: Yes. The text, structure and screenshots of the one tab you share, on sites you allowed (any site,
-  including ones you are signed in to, while you have "any site" switched on for the folder), read when your ADE agent
+  including ones you are signed in to, while you have "any site" or automation mode switched on for the folder, and then
+  also of tabs your agent opened itself), read when your ADE agent
   asks. A screenshot also shows any frames the page embeds from other sites.
-- Web history: Yes. The shared tab's address, read to check it against the sites you allowed (or, with "any site" on, to check it is http or https); its site goes to the ADE
-  hub with the share. It keeps no history and reads no other tab's address.
+- Web history: Yes. The shared tab's address, read to check it against the sites you allowed (or, with "any site" or automation mode on, to check it is http or https); its site goes to the ADE
+  hub with the share. In automation mode the same holds for the tabs your agent opened, and it can list their sites. It
+  keeps no history and reads no other tab's address.
 - User activity: No. It does not watch your clicks, keys or scrolling. While a tab is shared, Chrome reports that tab's
   requests to the extension, because the setting that stops a site's service worker from getting round the list needs
   it. ADE Browser discards these reports unread: it keeps none and sends none.

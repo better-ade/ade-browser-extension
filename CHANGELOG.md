@@ -1,8 +1,14 @@
 # Changelog
 
 ## Unreleased
+
+## 0.2.0
+- Automation mode, a per-folder switch in the popup, off by default: the agent opens, switches and closes its own tabs
+  on any site without asking per act, and lock or idle doesn't end the share; passwords are still never typed (story BX19).
 - A per-folder "any site" switch in the popup, off by default: while on, the site list and the browser block rules don't
   limit that folder's shared tab; the share code, Stop, idle, password and new-tab refusals are unchanged (story BX17).
+
+## 0.1.0
 - The extension shares one tab you pick with an ADE agent; Stop, a closed tab, the debugger bar, idle or a locked screen
   ends the share (story BX1, moved from ade-brain).
 - Each folder of each hub has its own list of allowed sites; every command, and every navigate's target, is checked
