@@ -33,7 +33,8 @@ for name in manifest_is_minimal share_attaches_one_tab badge_shows_driving stop_
   any_site_off_by_default any_site_only_from_popup any_site_per_folder any_site_lifts_the_list any_site_browser_rules \
   any_site_off_takes_effect_now any_site_other_guards_stay any_site_popup any_site_words any_site_in_chrome \
   automation_off_by_default automation_only_from_popup automation_per_folder automation_any_site automation_no_idle_stop \
-  automation_tabs automation_stop automation_no_passwords automation_popup connects_at_browser_start; do
+  automation_tabs automation_stop automation_no_passwords automation_popup connects_at_browser_start \
+  automation_stop_always_off automation_off_without_a_session automation_popup_no_only_these_sites automation_share_adds_no_site; do
   grep -qE "^ok [0-9]+ - $name\$" "$out" || { cat "$out" >&2; fail "no passing extension test named $name"; }
 done
 grep -qE "^# fail 0$" "$out" || { cat "$out" >&2; fail "the extension's node tests report failures"; }

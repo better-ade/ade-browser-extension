@@ -341,6 +341,28 @@ test("automation_popup_no_only_these_sites", () => {
   assert.notEqual(popupModel({ shared: { ...sh, automation: false } }).shared.only, "");
 });
 
+test("automation_share_adds_no_site", () => {
+  const base = { folder: "projects/a", hub: HUB, hubName: "h", code: "K7Q2", sites: [], anySite: false };
+  const click = (automation) => {
+    const doc = fakeDocument();
+    const root = doc.createElement("div");
+    const calls = [];
+    const note = (name) => () => calls.push(name);
+    const model = popupModel({ waiting: [{ ...base, automation }] }, EVIL);
+    render(doc, root, model, { share: note("share"), stop: note("stop"), allow: note("allow"), allowAndShare: note("allowAndShare"),
+      remove: note("remove"), anySite: note("anySite"), automation: note("automation") });
+    const b = findAll(root, "button").find((x) => x.children.some((c) => /this tab/i.test(c.textContent)));
+    b.click();
+    return { item: model.items[0], calls };
+  };
+  // while automating, sharing is only sharing: nothing goes on the folder's list
+  const on = click(true);
+  assert.equal(on.item.allow, "");
+  assert.deepEqual(on.calls, ["share"]);
+  const off = click(false);
+  assert.deepEqual(off.calls, ["allowAndShare"]);
+});
+
 test("connects_at_browser_start", () => {
   assert.match(readFileSync(new URL("../background.js", import.meta.url), "utf8"),
     /chrome\.runtime\.onStartup\.addListener\(/);

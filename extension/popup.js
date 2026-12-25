@@ -42,7 +42,8 @@ export function popupModel(state, tabOrigin = null) {
   const items = list.filter((e) => e && typeof e.folder === "string" && typeof e.hub === "string" && typeof e.code === "string")
     .map((e) => {
       const anySite = e.anySite === true;
-      const allowed = here !== null && (anySite || origins(e.sites).includes(here));
+      // story BX19: while automating, a share adds no site to the list
+      const allowed = here !== null && (anySite || e.automation === true || origins(e.sites).includes(here));
       return { folder: e.folder, hub: e.hub, hubName: str(e.hubName) || str(e.hub), code: e.code,
         label: "Share this tab with " + e.folder,
         automation: e.automation === true, autoLabel: autoLabel(e.automation === true, e.folder),
