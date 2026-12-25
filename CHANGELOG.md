@@ -3,6 +3,7 @@
 ## Unreleased
 
 ## 0.2.0
+- The icon is the ADE logo (it was a placeholder folder), in the toolbar, the store listing and its pictures.
 - Automation mode, a per-folder switch in the popup, off by default: the agent opens, switches and closes its own tabs
   on any site without asking per act, and lock or idle doesn't end the share; passwords are still never typed (story BX19).
 - A per-folder "any site" switch in the popup, off by default: while on, the site list and the browser block rules don't
