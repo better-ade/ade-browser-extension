@@ -118,6 +118,14 @@ function cleanEntries(list) {
     .map((e) => ({ folder: e.folder, hub: e.hub, hubName: text(e.hubName) ? e.hubName : "", code: e.code }));
 }
 
+// story BX19: the fixed answers of automation mode
+const AUTO_OFF = "automation mode is off for this folder; the person switches it on in the ADE Browser popup";
+const NOT_YOURS = "no such tab of yours";
+const LAST_TAB = "that is the only tab; it stays open";
+const NOT_PAGE = "that address is not an http or https page";
+const NOT_OPENED = "the tab could not be opened";
+const NOT_ATTACHED = "the tab could not be attached";
+
 export function createBackground(chrome, port, opts = {}) {
   const commands = opts.commands || COMMANDS;
   const acts = opts.acts || ACT_COMMANDS;
@@ -146,13 +154,17 @@ export function createBackground(chrome, port, opts = {}) {
     return { shared: s, waiting: waiting.map((e) => ({ ...e })), ended };
   }
 
-  // the popup's view (story BX2): the state, each folder's sites, and whether the shared tab is off its list
+  // the popup's view (story BX2): the state, each folder's sites and "any site" switch (BX17), and whether the shared tab
+  // is off what the folder allows
   async function view() {
     const v = state();
-    v.waiting = await Promise.all(v.waiting.map(async (e) => ({ ...e, sites: await sites.list(e.hub, e.folder) })));
+    const of = async (e) => ({ sites: await sites.list(e.hub, e.folder), anySite: await sites.anySite(e.hub, e.folder),
+      automation: await sites.automation(e.hub, e.folder) });
+    v.waiting = await Promise.all(v.waiting.map(async (e) => ({ ...e, ...(await of(e)) })));
+    v.automating = await sites.automating();   // so the popup can switch one off with no session waiting
     if (v.shared) {
-      v.shared.sites = await sites.list(v.shared.hub, v.shared.folder);
-      v.shared.paused = v.shared.origin === null || !v.shared.sites.includes(v.shared.origin);
+      Object.assign(v.shared, await of(v.shared));
+      v.shared.paused = !(await sites.allowed(v.shared.hub, v.shared.folder, v.shared.origin));
     }
     return v;
   }
@@ -171,7 +183,11 @@ export function createBackground(chrome, port, opts = {}) {
     // the page being gone back to, back the going back, backAt when it last began, left that the agent is to be told
     const mine = { tabId, folder, hub, hubName: entry.hubName, code, ready: false, origin: null, reads: 0,
       turn: Promise.resolve(), refs: new Map(), gen: 0, mainFrame: null, dialog: false, opened: deferred(),
-      move: null, begun: deferred(), landed: null, back: null, backAt: null, left: false };
+      move: null, begun: deferred(), landed: null, back: null, backAt: null, left: false,
+      // story BX19: the folder's automation mode, and the tabs that are the agent's (id -> last known site)
+      auto: false, tabs: new Map([[tabId, null]]),
+      // the only attach: used for the shared tab here, and for the agent's own tabs by hold()
+      door: (id) => chrome.debugger.attach({ tabId: id }, "1.3") };
     shared = mine;
     let origin = null;
     try {
@@ -185,6 +201,7 @@ export function createBackground(chrome, port, opts = {}) {
       return { ok: false, error: notAllowed(origin) };
     }
     mine.origin = origin;
+    try { mine.auto = await sites.automation(hub, folder); } catch (e) { mine.auto = false; }
     // story BX6a: the last ref number a worker before this one handed out; a share that can't read it is not made, since
     // its refs could be ones an agent kept from before the restart
     try {
@@ -198,7 +215,7 @@ export function createBackground(chrome, port, opts = {}) {
     }
     try {
       if (shared !== mine) throw new Error(endedText(ended));
-      await chrome.debugger.attach({ tabId }, "1.3");
+      await mine.door(tabId);
     } catch (e) {
       if (shared === mine) shared = null;
       return { ok: false, error: "the tab was not shared: " + String((e && e.message) || e) };
@@ -266,6 +283,10 @@ export function createBackground(chrome, port, opts = {}) {
       try { off = Promise.resolve(chrome.debugger.detach({ tabId: s.tabId })).catch(() => {}); } catch (e) { /* gone */ }
     }
     badge("");
+    // story BX19: the person's Stop, or the debugging bar's Cancel, switches automation mode off too
+    // whether or not the share had read the switch yet (it may still be starting)
+    // Not waited for: it reads as off from this call on, and the write may queue behind a read that is still in flight
+    if (reason === "person" || reason === "browser") sites.setAutomation(s.hub, s.folder, false).catch(() => {});
     await off;
     await gate.clear(s);
     for (const [id, owner] of pending) {
@@ -430,6 +451,7 @@ export function createBackground(chrome, port, opts = {}) {
         const origin = originOf(url);
         return origin !== null && (await sites.allowed(owner.hub, owner.folder, origin)) === true;
       },
+      auto: owner.auto,
       checked: () => {
         if (closed) throw new Error("the command has finished");
         checked = true;
@@ -577,6 +599,95 @@ export function createBackground(chrome, port, opts = {}) {
     return post(reply);
   }
 
+  // story BX19: the agent's tabs. Only one is attached at a time; only tabs in s.tabs are ever touched.
+  async function hold(s, tabId) {
+    s.tabId = tabId;
+    s.refs = new Map();
+    s.gen += 1;
+    endMove(s);
+    if (s.landed) s.landed.resolve();
+    Object.assign(s, { origin: null, mainFrame: null, dialog: false, opened: deferred(), begun: deferred(),
+      landed: null, back: null, backAt: null, left: false });
+    await s.door(tabId);
+    if (shared !== s) {
+      try { await chrome.debugger.detach({ tabId }); } catch (e) { /* gone */ }
+      throw new Error(endedText(ended));
+    }
+    if (!(await answersInTime(s))) throw new Error(DIALOG_AT_SHARE);
+    await pageEntry(s);
+  }
+
+  async function move(s, tabId) {
+    if (tabId === s.tabId) return;
+    const from = s.tabId;
+    s.tabs.set(from, s.origin);
+    try { await chrome.debugger.detach({ tabId: from }); } catch (e) { /* gone */ }
+    if (shared !== s) throw new Error(endedText(ended));
+    try {
+      await hold(s, tabId);
+    } catch (e) {
+      if (shared !== s) throw new Error(endedText(ended));
+      try { await chrome.debugger.detach({ tabId }); } catch (e2) { /* never attached */ }
+      try { await hold(s, from); } catch (e2) { await stop("the tab could not be attached"); }
+      throw new Error(NOT_ATTACHED);
+    }
+    if (shared !== s) throw new Error(endedText(ended));
+    try { await chrome.tabs.update(tabId, { active: true }); } catch (e) { /* it is attached either way */ }
+  }
+
+  // a new tab gets up to 10 s to load before it is attached
+  async function loaded(tabId) {
+    for (let i = 0; i < 100; i++) {
+      let tab = null;
+      try { tab = await chrome.tabs.get(tabId); } catch (e) { return; }
+      if (!tab || tab.status !== "loading") return;
+      await new Promise((resolve) => setTimer(resolve, 100));
+    }
+  }
+
+  async function tabsCommand(s, args) {
+    const a = args && typeof args === "object" ? args : {};
+    if (a.action === "list") {
+      return { tabs: [...s.tabs].map(([tab, site]) => ({ tab, current: tab === s.tabId, site: tab === s.tabId ? s.origin : site })) };
+    }
+    if (a.action === "open") {
+      const origin = originOf(a.url);
+      if (origin === null) throw new Error(NOT_PAGE);
+      let tab = null;
+      try { tab = await chrome.tabs.create({ url: new URL(a.url).href, active: true }); } catch (e) { throw new Error(NOT_OPENED); }
+      if (shared !== s) throw new Error(endedText(ended));
+      s.tabs.set(tab.id, origin);
+      await loaded(tab.id);
+      if (shared !== s) throw new Error(endedText(ended));
+      await move(s, tab.id);
+      return { tab: tab.id };
+    }
+    if (a.action !== "switch" && a.action !== "close") throw new Error("unknown command: tabs");
+    if (!s.tabs.has(a.tab)) throw new Error(NOT_YOURS);
+    if (a.action === "switch") {
+      await move(s, a.tab);
+      return { tab: a.tab };
+    }
+    if (s.tabs.size === 1) throw new Error(LAST_TAB);
+    if (a.tab === s.tabId) await move(s, [...s.tabs.keys()].find((id) => id !== a.tab));
+    s.tabs.delete(a.tab);
+    try { await chrome.tabs.remove(a.tab); } catch (e) { /* already closed */ }
+    return { tab: a.tab };
+  }
+
+  async function runTabs(s, id, msg, at) {
+    let reply;
+    try {
+      if (now() - at > LATE_MS) throw new Error(LATE);
+      reply = { id, ok: true, result: await tabsCommand(s, msg.args) };
+    } catch (e) {
+      reply = { id, ok: false, error: String((e && e.message) || e) };
+    }
+    if (pending.get(id) !== s) return undefined;
+    pending.delete(id);
+    return post(reply);
+  }
+
   // a command from the host: { id, folder, hub, cmd, args }; the agent names a command, never a CDP method
   async function dispatch(msg) {
     const id = msg.id;
@@ -584,13 +695,18 @@ export function createBackground(chrome, port, opts = {}) {
     if (!s) return post({ id, ok: false, error: endedText(ended) });
     if (!s.ready) return post({ id, ok: false, error: "the tab is not shared yet" });
     if (msg.folder !== s.folder || msg.hub !== s.hub) return post({ id, ok: false, error: "the shared tab is another folder's" });
-    if (typeof msg.cmd !== "string" || !Object.prototype.hasOwnProperty.call(commands, msg.cmd)) {
+    // story BX19: an auto_ command runs only while the person has automation mode on for this folder
+    const auto = typeof msg.cmd === "string" && msg.cmd.startsWith("auto_");
+    if (auto && !s.auto) return post({ id, ok: false, error: AUTO_OFF });
+    const cmd = auto ? msg.cmd.slice(5) : msg.cmd;
+    const isTabs = auto && cmd === "tabs";
+    if (typeof cmd !== "string" || (!isTabs && !Object.prototype.hasOwnProperty.call(commands, cmd))) {
       return post({ id, ok: false, error: "unknown command: " + JSON.stringify(String(msg.cmd).slice(0, 100)) });
     }
     if (pending.has(id)) return post({ id, ok: false, error: "a command with this id is still running" });
     const at = now();
     pending.set(id, s);
-    const turn = s.turn.then(() => run(s, id, msg, at));
+    const turn = s.turn.then(() => (isTabs ? runTabs(s, id, msg, at) : run(s, id, { ...msg, cmd }, at)));
     s.turn = turn.then(() => {}, () => {});
     return turn;
   }
@@ -605,12 +721,21 @@ export function createBackground(chrome, port, opts = {}) {
     if (msg.type === undefined && (typeof msg.id === "number" || typeof msg.id === "string")) dispatch(msg);
   }
 
-  // story BX2: the person allows a site for a folder an agent session is waiting on, or the shared one
-  function allow(m) {
+  // story BX19: switched off, the folder's share ends at once
+  async function setAutomation(hub, folder, on) {
+    await sites.setAutomation(hub, folder, on);
+    if (!shared || shared.hub !== hub || shared.folder !== folder) return;
+    if (on) shared.auto = true;
+    else await stop("person");
+  }
+
+  // story BX2: the person allows a site for a folder an agent session is waiting on, or the shared one. Story BX17: so
+  // too with "any site", which the person switches on or off
+  function allow(m, change = () => sites.add(m.hub, m.folder, m.origin)) {
     const known = waiting.some((e) => e.hub === m.hub && e.folder === m.folder)
       || (shared !== null && shared.hub === m.hub && shared.folder === m.folder);
     if (!known) return Promise.resolve({ ok: false, error: "no agent session is waiting for that folder" });
-    return sites.add(m.hub, m.folder, m.origin).then(followList).then(() => ({ ok: true }));
+    return change().then(followList).then(() => ({ ok: true }));
   }
 
   // story BX12: the gate's rules follow the list before the popup is answered; when they can't, the share ends
@@ -630,6 +755,11 @@ export function createBackground(chrome, port, opts = {}) {
     else if (msg.type === "share") work = share(msg.tabId, msg.hub, msg.folder, msg.code);
     else if (msg.type === "stop") work = stop("person").then((was) => ({ ok: true, stopped: was }));
     else if (msg.type === "allow") work = allow(msg);
+    else if (msg.type === "any_site") work = allow(msg, () => sites.setAnySite(msg.hub, msg.folder, msg.on));
+    else if (msg.type === "automation") {   // switching off needs no waiting session
+      work = msg.on === false ? setAutomation(msg.hub, msg.folder, false).then(followList).then(() => ({ ok: true }))
+        : allow(msg, () => setAutomation(msg.hub, msg.folder, msg.on));
+    }
     else if (msg.type === "remove") work = sites.remove(msg.hub, msg.folder, msg.origin).then(followList).then(() => ({ ok: true }));
     else return false;
     work.then(sendResponse, (e) => sendResponse({ ok: false, error: String((e && e.message) || e) }));
@@ -639,8 +769,12 @@ export function createBackground(chrome, port, opts = {}) {
   function endMove(s) { if (s.move) { s.move.resolve(); s.move = null; } }
 
   chrome.idle.setDetectionInterval(IDLE_SECONDS);
-  chrome.idle.onStateChanged.addListener((s) => { if (s === "idle" || s === "locked") stop("idle"); });
-  chrome.tabs.onRemoved.addListener((tabId) => { if (shared && shared.tabId === tabId) stop("tab closed"); });
+  chrome.idle.onStateChanged.addListener((s) => { if ((s === "idle" || s === "locked") && !(shared && shared.auto)) stop("idle"); });
+  chrome.tabs.onRemoved.addListener((tabId) => {
+    if (!shared) return;
+    if (shared.tabId === tabId) stop("tab closed");
+    else shared.tabs.delete(tabId);
+  });
   // story BX2: the shared tab moved by itself (a redirect, a link): read where it is, so the popup can say "Paused"
   chrome.tabs.onUpdated.addListener((tabId, info) => {
     const s = shared;
@@ -696,5 +830,7 @@ export function createBackground(chrome, port, opts = {}) {
 
 // in Chrome: connect to the native host and start; under node (the tests) there is no chrome object
 if (typeof chrome === "object" && chrome && chrome.runtime && typeof chrome.runtime.connectNative === "function") {
+  // stories BX18, BX19: listening for the browser's start is what makes Chrome run this worker then, so it connects
+  if (chrome.runtime.onStartup) chrome.runtime.onStartup.addListener(() => {});
   createBackground(chrome, chrome.runtime.connectNative(HOST), { navigator: globalThis.navigator });
 }

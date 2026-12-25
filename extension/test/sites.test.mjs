@@ -88,28 +88,6 @@ test("share_needs_allowed_origin", async (t) => {
     assert.deepEqual(w.calls("attach"), [["attach", 7, "1.3"]]);
     assert.deepEqual(w.sent("shared"), [{ type: "shared", folder: "projects/a", hub: HUB, origin: "https://example.test", code: "K7Q2" }]);
   });
-  await t.test("the popup offers Allow, then Share", async () => {
-    const { w, bg } = setup();
-    const root = await openPopup(w);
-    let b = findAll(root, "button");
-    assert.equal(b.length, 2);
-    assert.ok(b[0].textContent.startsWith("Allow https://example.test for projects/a"), b[0].textContent);
-    assert.ok(b[0].textContent.includes("Hub: hub-one"));
-    assert.ok(b[1].textContent.startsWith("Allow https://example.test for ops/b"), b[1].textContent);
-    assert.ok(!root.textContent.includes("Share this tab"), "no Share before Allow");
-    b[0].click();
-    await settle();
-    assert.deepEqual(w.store.get(KEY), ["https://example.test"]);
-    assert.deepEqual(w.calls("attach"), [], "Allow does not share");
-    b = findAll(root, "button");
-    assert.ok(b[0].textContent.startsWith("Share this tab with projects/a"), b[0].textContent);
-    assert.ok(b[0].textContent.includes("K7Q2"));
-    assert.ok(b[1].textContent.startsWith("Allow https://example.test for ops/b"), "the other folder's list is its own");
-    b[0].click();
-    await settle();
-    assert.deepEqual(w.calls("attach"), [["attach", 7, "1.3"]]);
-    assert.equal(bg.state().shared.folder, "projects/a");
-  });
   await t.test("a page that is not http or https: nothing to allow, nothing shared", async () => {
     for (const page of ["chrome://settings/", "file:///etc/hosts", "about:blank", "data:text/html,hi"]) {
       const { w, bg } = setup({ sites: { [KEY]: ["https://example.test"] }, page });
@@ -128,6 +106,76 @@ test("share_needs_allowed_origin", async (t) => {
     w.noTabUrls = true;
     assert.deepEqual(await bg.share(7, HUB, "projects/a", "K7Q2"), { ok: false, error: NOT_ALLOWED("this page") });
     assert.deepEqual(w.calls("attach"), []);
+  });
+});
+
+// story BX15: on a site not yet allowed, one press allows it for that folder and shares the tab; the button shows the
+// site, the folder, the hub and the code it stands for, and share() still makes its own checks
+test("allow_shares_in_one_click", async (t) => {
+  await t.test("the button names the site, folder, hub and code; pressing it allows the site and shares the tab", async () => {
+    const { w, bg } = setup();
+    const root = await openPopup(w);
+    const b = findAll(root, "button");
+    assert.equal(b.length, 6, "a share button, then an any-site and an automation switch, for each folder");
+    for (const [i, e] of WAITING.entries.entries()) {
+      const text = b[i].textContent;
+      assert.ok(text.startsWith("Allow https://example.test for " + e.folder + " and share this tab"), text);
+      assert.ok(text.includes("Hub: " + e.hubName), text);
+      assert.ok(text.includes("Code: " + e.code), text);
+    }
+    assert.deepEqual(w.calls("attach"), [], "nothing is shared before the press");
+    b[0].click();
+    await settle();
+    assert.deepEqual(w.store.get(KEY), ["https://example.test"]);
+    assert.equal(w.store.get(HUB + "|ops/b"), undefined, "the other folder's list is its own");
+    assert.deepEqual(w.calls("attach"), [["attach", 7, "1.3"]]);
+    assert.deepEqual(w.sent("shared"), [{ type: "shared", folder: "projects/a", hub: HUB, origin: "https://example.test", code: "K7Q2" }]);
+    assert.equal(bg.state().shared.folder, "projects/a");
+    assert.deepEqual(findAll(root, "button").map((x) => x.textContent), ["Remove https://example.test", "Allow any site for projects/a", "Turn on automation mode for projects/a", "Stop"]);
+  });
+  await t.test("the site was not allowed: nothing is shared, and the popup says so", async () => {
+    const { w, bg } = setup();
+    const asked = [];
+    w.chrome.runtime.sendMessage = async (msg) => {
+      asked.push(msg.type);
+      return msg.type === "allow" ? { ok: false, error: "the list could not be written" } : w.fromPopup(msg);
+    };
+    const root = await openPopup(w);
+    findAll(root, "button")[0].click();
+    await settle();
+    assert.ok(!asked.includes("share"), "no share is asked for");
+    assert.deepEqual(w.calls("attach"), []);
+    assert.equal(bg.state().shared, null);
+    assert.ok(root.textContent.includes("the list could not be written"));
+  });
+  await t.test("the tab moved to another site after the popup opened: only the site shown is allowed, nothing is shared", async () => {
+    const { w } = setup();
+    const root = await openPopup(w);
+    w.page = "https://moved.test/";
+    findAll(root, "button")[0].click();
+    await settle();
+    assert.deepEqual(w.store.get(KEY), ["https://example.test"]);
+    assert.deepEqual(w.calls("attach"), []);
+    assert.ok(root.textContent.includes("the tab moved to another site; it was not shared"));
+  });
+  await t.test("the tab moved to another site already on the list: that site is not shared in its place", async () => {
+    const { w, bg } = setup({ sites: { [KEY]: ["https://bank.test"] } });
+    const root = await openPopup(w);
+    w.page = "https://bank.test/";
+    findAll(root, "button")[0].click();
+    await settle();
+    assert.deepEqual(w.calls("attach"), []);
+    assert.equal(bg.state().shared, null);
+    assert.ok(root.textContent.includes("the tab moved to another site; it was not shared"));
+  });
+  await t.test("the code changed after the popup opened: nothing is shared", async () => {
+    const { w } = setup();
+    const root = await openPopup(w);
+    w.host({ type: "waiting", entries: [{ ...WAITING.entries[0], code: "NEW9" }] });
+    findAll(root, "button")[0].click();
+    await settle();
+    assert.deepEqual(w.calls("attach"), []);
+    assert.ok(root.textContent.includes("that code is not the one the agent's session gave"));
   });
 });
 
@@ -165,7 +213,7 @@ test("lists_are_per_hub_and_folder", async (t) => {
     const { w, bg } = setup({ sites: { [KEY]: ["https://example.test"] }, waiting });
     const root = await openPopup(w);
     const b = findAll(root, "button");
-    assert.equal(b.length, 2);
+    assert.equal(b.length, 6, "a share button, then an any-site and an automation switch, for each folder");
     assert.ok(b[0].textContent.startsWith("Share this tab with projects/a"), b[0].textContent);
     assert.ok(b[0].textContent.includes("Hub: hub-one"));
     assert.ok(b[1].textContent.startsWith("Allow https://example.test for projects/a"), b[1].textContent);
@@ -178,6 +226,9 @@ test("lists_are_per_hub_and_folder", async (t) => {
     await settle();
     assert.deepEqual(w.store.get(OTHER_HUB + "|projects/a"), ["https://example.test"]);
     assert.deepEqual(w.store.get(KEY), ["https://example.test"]);
+    // that press shared the tab with the second hub's folder, not the first's (story BX15)
+    assert.equal(bg.state().shared.hub, OTHER_HUB);
+    assert.deepEqual(await w.fromPopup({ type: "stop" }), { ok: true, stopped: true });
     // shared: the popup names the hub next to the folder
     assert.equal((await bg.share(7, HUB, "projects/a", "K7Q2")).ok, true);
     const shared = await openPopup(w);

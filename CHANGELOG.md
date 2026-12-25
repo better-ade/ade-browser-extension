@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- A per-folder "any site" switch in the popup, off by default: while on, the site list and the browser block rules don't
+  limit that folder's shared tab; the share code, Stop, idle, password and new-tab refusals are unchanged (story BX17).
 - The extension shares one tab you pick with an ADE agent; Stop, a closed tab, the debugger bar, idle or a locked screen
   ends the share (story BX1, moved from ade-brain).
 - Each folder of each hub has its own list of allowed sites; every command, and every navigate's target, is checked
@@ -30,3 +32,5 @@
   new permission, `declarativeNetRequest`; the tests run in a real Chrome (story BX12).
 - `bin/pack` writes the Chrome Web Store zip (Brave installs from the same store). The listing, the privacy policy, the
   icons and the store pictures are in the repo (story BX11).
+- On a site a folder may not use yet, one press allows it and shares the tab; the button shows the site, the folder, the
+  hub and the code (story BX15).

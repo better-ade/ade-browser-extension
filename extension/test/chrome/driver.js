@@ -54,6 +54,8 @@ let lastId = 0;
 const t = {
   posted,
   popup: (type, origin) => ask({ type, hub: HUB, folder: FOLDER, origin }),
+  // story BX17: the popup's "any site" switch; the folder must be waiting or shared
+  anySite: (on) => ask({ type: "any_site", hub: HUB, folder: FOLDER, on }),
   open: async (url) => {
     const tab = await real.tabs.create({ url, active: true });
     urls.set(tab.id, url);

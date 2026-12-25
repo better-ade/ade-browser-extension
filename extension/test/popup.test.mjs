@@ -22,7 +22,7 @@ test("code_and_hello", async (t) => {
     const root = doc.createElement("main");
     await createPopup({ chrome: w.chrome, document: doc, root });
     const buttons = findAll(root, "button");
-    assert.equal(buttons.length, 2);
+    assert.equal(buttons.length, 6, "a share button, then an any-site and an automation switch, for each folder");
     for (const [i, e] of WAITING.entries.entries()) {
       const text = buttons[i].textContent;
       assert.ok(text.includes("Share this tab with " + e.folder), text);
@@ -42,12 +42,12 @@ test("code_and_hello", async (t) => {
     assert.equal(bg.state().shared.folder, "ops/b");
     // the popup now shows the folder, its sites each with Remove (story BX2), and Stop, and no share buttons
     const now = findAll(root, "button");
-    assert.deepEqual(now.map((b) => b.textContent), ["Remove https://example.test", "Stop"]);
+    assert.deepEqual(now.map((b) => b.textContent), ["Remove https://example.test", "Allow any site for ops/b", "Turn on automation mode for ops/b", "Stop"]);
     assert.ok(root.textContent.includes("ops/b"));
     now.find((b) => b.textContent === "Stop").click();
     await settle();
     assert.deepEqual(w.sent("stopped"), [{ type: "stopped", folder: "ops/b", hub: HUB, reason: "person" }]);
-    assert.equal(findAll(root, "button").length, 2, "the folders are back after Stop");
+    assert.equal(findAll(root, "button").length, 6, "the folders are back after Stop");
   });
   await t.test("a code that is not the host's is refused and attaches nothing", async () => {
     const { w, bg } = wired();
