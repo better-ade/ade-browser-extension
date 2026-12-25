@@ -12,15 +12,16 @@ const FOLDER = "projects/a";
 const listeners = () => { const fns = []; return { fns, addListener: (f) => fns.push(f), fire: (...a) => fns.forEach((f) => f(...a)) }; };
 const idle = listeners(), hostMessage = listeners(), hostGone = listeners(), popup = listeners();
 const posted = [];
+let idleState = "active";  // story BX16: what the fake chrome.idle says
 const urls = new Map();   // the address each tab was opened at: activeTab gives it on a real click on the button
 const real = globalThis.chrome;
 const api = {
   runtime: { id: real.runtime.id, getURL: (p) => real.runtime.getURL(p), onMessage: popup },
   debugger: real.debugger, action: real.action, storage: real.storage, declarativeNetRequest: real.declarativeNetRequest,
-  idle: { setDetectionInterval() {}, onStateChanged: idle },
+  idle: { setDetectionInterval() {}, onStateChanged: idle, queryState: (seconds, answer) => answer(idleState) },
   tabs: {
     onCreated: real.tabs.onCreated, onRemoved: real.tabs.onRemoved, onUpdated: real.tabs.onUpdated,
-    query: (q) => real.tabs.query(q), remove: (id) => real.tabs.remove(id),
+    query: (q) => real.tabs.query(q), remove: (id) => real.tabs.remove(id), create: (props) => real.tabs.create(props),
     get: async (id) => ({ ...(await real.tabs.get(id)), url: urls.get(id) }),
   },
 };
@@ -90,7 +91,14 @@ const t = {
     return clickWith(direct(tabId), await point(direct(tabId), sel));
   },
   stop: () => background.stop("person"),
-  idle: () => idle.fire("idle"),
+  idle: () => { idleState = "idle"; idle.fire("idle"); },
+  // story BX16: the computer is in use again; and the popup's "Always allow" for the waiting folder, with its sites
+  back: () => { idleState = "active"; idle.fire("active"); },
+  trust: async (origins) => {
+    hostMessage.fire({ type: "waiting", entries: [{ folder: FOLDER, hub: HUB, hubName: "hub", code: "K7Q2" }] });
+    for (const o of origins) await t.popup("allow", o);
+    return ask({ type: "trust", hub: HUB, folder: FOLDER, on: true });
+  },
   hostGone: () => hostGone.fire(),
   at: async (tabId) => {
     const h = await direct(tabId)("Page.getNavigationHistory");

@@ -4,6 +4,7 @@
 // sites each with Remove, says that the tab can open only those (story BX12), and says when the shared tab is paused off its list.
 // Story BX15: on a site not on the list yet, one press allows it and shares the tab.
 // Story BX17: each folder's "any site" switch, off unless the person turned it on, said plainly while it is on.
+// Story BX16: each folder's "always allow" switch, off unless the person turned it on; Resume while Stop holds the folder.
 import { originOf } from "./sites.js";
 
 function str(v) { return typeof v === "string" ? v : ""; }
@@ -14,6 +15,16 @@ function autoLabel(on, folder) { return (on ? "Turn off" : "Turn on") + " automa
 function autoWarning(folder) {
   return "Automation mode is on for " + folder + ": the agent opens and uses its own tabs on any website, signed in as you, "
     + "without asking. It does not stop when you are away. Stop ends it.";
+}
+
+// story BX16
+function trustView(e) {
+  return { trusted: e.trusted === true, held: e.trusted === true && e.held === true,
+    trustLabel: (e.trusted === true ? "Stop always allowing " : "Always allow ") + e.folder, resume: "Resume " + e.folder };
+}
+function trustWarning(e) {
+  return e.folder + " is always allowed: any agent session of that folder gets its own tab, with no click and no code to check, "
+    + "signed in as you on its sites." + (e.held ? " You stopped it: no tab opens until you press Resume." : "");
 }
 
 // tabOrigin: the origin of the tab the person clicked from (activeTab), or null
@@ -31,6 +42,7 @@ export function popupModel(state, tabOrigin = null) {
       anySite: sh.anySite === true,
       automation: sh.automation === true,
       autoLabel: autoLabel(sh.automation === true, sh.folder),
+      ...trustView(sh),
       anyLabel: (sh.anySite === true ? "Turn off any site for " : "Allow any site for ") + sh.folder,
       only: sh.anySite === true || sh.automation === true ? "" : "This tab can open only these sites. Stop to go elsewhere.",
       allow: paused && origin ? "Allow " + origin + " for " + sh.folder : "",
@@ -47,6 +59,7 @@ export function popupModel(state, tabOrigin = null) {
       return { folder: e.folder, hub: e.hub, hubName: str(e.hubName) || str(e.hub), code: e.code,
         label: "Share this tab with " + e.folder,
         automation: e.automation === true, autoLabel: autoLabel(e.automation === true, e.folder),
+        ...trustView(e),
         anySite, anyLabel: (anySite ? "Turn off any site for " : "Allow any site for ") + e.folder,
         allowed, allow: here !== null && !allowed ? "Allow " + here + " for " + e.folder + " and share this tab" : "" };
     });
@@ -56,12 +69,40 @@ export function popupModel(state, tabOrigin = null) {
   const others = (Array.isArray(s.automating) ? s.automating : [])
     .filter((e) => e && typeof e.folder === "string" && typeof e.hub === "string" && !shown(e))
     .map((e) => ({ folder: e.folder, hub: e.hub, label: autoLabel(true, e.folder) }));
-  return { shared, items, others, origin: here, error: str(s.error) };
+  const trusting = (Array.isArray(s.trusting) ? s.trusting : [])
+    .filter((e) => e && typeof e.folder === "string" && typeof e.hub === "string" && !shown(e))
+    .map((e) => ({ folder: e.folder, hub: e.hub, ...trustView({ ...e, trusted: true }) }));
+  // story BX16: the tab being opened for a folder that is always allowed, and why the last one was not shared
+  const named = (e) => (e && typeof e === "object" && typeof e.folder === "string"
+    ? e.folder + " (" + (str(e.hubName) || str(e.hub)) + ")" : "");
+  const opening = !shared && named(s.opening) ? "Opening a tab for " + named(s.opening) + "." : "";
+  const failed = named(s.failed) ? "No tab was shared with " + named(s.failed) + ": " + str(s.failed.error) + "." : "";
+  return { shared, items, others, trusting, opening, failed, origin: here, error: str(s.error) };
 }
 
 export function render(doc, root, model, actions) {
   const el = (tag, value) => { const e = doc.createElement(tag); if (value !== undefined) e.textContent = value; return e; };
   const parts = [el("h1", "ADE Browser")];
+  // story BX16: the switch, under its warning while it is on, and Resume while Stop holds the folder (a share by hand of a
+  // held folder has ended the hold)
+  function trustSwitch(e, hubName) {
+    const button = (label, press) => {
+      const b = el("button");
+      b.append(el("span", label), ...(hubName ? [el("span", "Hub: " + hubName)] : []));
+      b.addEventListener("click", press);
+      return b;
+    };
+    return [...(e.trusted ? [el("p", trustWarning(e))] : []),
+      ...(e.held && hubName ? [button(e.resume, () => actions.resume(e.hub, e.folder))] : []),
+      button(e.trustLabel, () => actions.trust(e.hub, e.folder, !e.trusted))];
+  }
+  const stopButton = () => {
+    const stop = el("button", "Stop");
+    stop.addEventListener("click", () => actions.stop());
+    return stop;
+  };
+  if (model.opening) parts.push(el("p", model.opening), stopButton());
+  if (model.failed) parts.push(el("p", model.failed));
   if (model.shared) {
     const sh = model.shared;
     parts.push(el("p", sh.line));
@@ -92,10 +133,8 @@ export function render(doc, root, model, actions) {
     if (sh.automation) parts.push(el("p", autoWarning(sh.folder)));
     const auto = el("button", sh.autoLabel);
     auto.addEventListener("click", () => actions.automation(sh.hub, sh.folder, !sh.automation));
-    parts.push(auto);
-    const stop = el("button", "Stop");
-    stop.addEventListener("click", () => actions.stop());
-    parts.push(stop);
+    parts.push(auto, ...trustSwitch(sh, ""));
+    parts.push(stopButton());
   } else if (model.items.length) {
     parts.push(el("p", model.origin ? "This tab: " + model.origin : "Only http and https sites can be shared."));
     for (const item of model.items) {
@@ -131,6 +170,8 @@ export function render(doc, root, model, actions) {
       if (item.automation) parts.push(el("p", autoWarning(item.folder)));
       parts.push(b);
     }
+    // like "any site", not offered on a page that can't be shared, except to turn off or resume one that is on
+    for (const item of model.items) if (model.origin || item.trusted) parts.push(...trustSwitch(item, item.hubName));
   } else {
     parts.push(el("p", "No agent session is waiting for a tab."));
   }
@@ -140,6 +181,7 @@ export function render(doc, root, model, actions) {
     b.addEventListener("click", () => actions.automation(other.hub, other.folder, false));
     parts.push(el("p", autoWarning(other.folder)), b);
   }
+  for (const e of model.trusting || []) parts.push(...trustSwitch(e, e.hub));
   if (model.error) parts.push(el("p", model.error));
   root.replaceChildren(...parts);
 }
@@ -154,7 +196,8 @@ export async function createPopup({ chrome, document, root }) {
   async function refresh() {
     const [state, tab] = await Promise.all([ask({ type: "state" }), activeTab()]);
     const model = popupModel({ ...(state && typeof state === "object" ? state : {}), error }, originOf(tab && tab.url));
-    render(document, root, model, { share: onShare, stop: onStop, allow: onAllow, allowAndShare: onAllowAndShare, remove: onRemove, anySite: onAnySite, automation: onAutomation });
+    render(document, root, model, { share: onShare, stop: onStop, allow: onAllow, allowAndShare: onAllowAndShare, remove: onRemove, anySite: onAnySite, automation: onAutomation,
+      trust: onTrust, resume: onResume });
   }
   // shown: the origin the pressed button named (story BX15); a tab that has left it is not shared
   async function onShare(item, shown = null) {
@@ -201,6 +244,19 @@ export async function createPopup({ chrome, document, root }) {
     error = "";
     const r = await ask({ type: "automation", hub, folder, on });
     if (!r || !r.ok) error = (r && typeof r.error === "string" && r.error) || "automation mode was not changed";
+    await refresh();
+  }
+  // story BX16: `on` is what the pressed button said
+  async function onTrust(hub, folder, on) {
+    error = "";
+    const r = await ask({ type: "trust", hub, folder, on });
+    if (!r || !r.ok) error = (r && typeof r.error === "string" && r.error) || "always allow was not changed";
+    await refresh();
+  }
+  async function onResume(hub, folder) {
+    error = "";
+    const r = await ask({ type: "resume", hub, folder });
+    if (!r || !r.ok) error = (r && typeof r.error === "string" && r.error) || "the folder was not resumed";
     await refresh();
   }
   async function onStop() {

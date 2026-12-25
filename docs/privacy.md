@@ -1,12 +1,13 @@
 # ADE Browser privacy policy
 
-ADE Browser is an extension for Chrome and Brave. It lets an ADE agent read and act in one tab you share. This policy
-covers the extension, and says plainly where what it reads can go next. Last changed 2026-12-24.
+ADE Browser is an extension for Chrome and Brave. It lets an ADE agent read and act in one tab you share, or
+in a tab of its own for a folder you always allow (see "Always allow" below). This policy covers the extension, and says
+plainly where what it reads can go next. Last changed 2026-12-25.
 
 ## What it reads
 Only a tab you share, only while it is shared, and only on the sites you allowed for that folder, or on any site while you
-have "any site" switched on for it (see below). When your ADE agent
-asks, ADE Browser reads that tab's:
+have "any site" or automation mode switched on for it (see below). For a folder you always allow, the tab that ADE
+Browser opens for it counts as shared, with no click from you. When your ADE agent asks, ADE Browser reads that tab's:
 - text;
 - structure: the page's accessibility tree, such as its headings, links and buttons;
 - screenshots, taken when the agent asks for one.
@@ -16,7 +17,7 @@ structure can include them.
 
 It also reads the shared tab's address, to check it against the sites you allowed (with "any site" on, to check it is
 http or https), and tells the ADE hub its site when
-you share it. The store counts this as web history; ADE Browser keeps none. When you click its button, the popup reads
+it is shared. The store counts this as web history; ADE Browser keeps none. When you click its button, the popup reads
 the address of the tab you are on, to show its site; that stays in the browser unless you share the tab.
 
 While a tab is shared, Chrome also reports that tab's requests to the extension. That comes with the setting that stops a
@@ -24,7 +25,7 @@ site's service worker from getting round your allowed sites. ADE Browser discard
 sends none.
 
 The browser's debugger bar ("started debugging this browser") shows the whole time a tab is shared. Cancel on that
-bar, Stop in the popup, closing the tab or locking the screen ends the share.
+bar, Stop in the popup, closing the tab or, outside automation mode, locking the screen ends the share.
 
 ## Where it goes
 ADE Browser sends what it reads only to the ADE hub on the same computer, over the browser's native messaging. It has
@@ -35,15 +36,17 @@ example Anthropic), under your own account and that service's terms. Share a pag
 agent and that service to see it.
 
 ## What it keeps
-Only the list of sites you allowed for each folder, and which folders you switched "any site" on for, in the browser's
-local storage on your computer. Removing a site in the popup deletes it from the list, switching "any site" off deletes
-that setting, and removing the extension deletes both.
+Only the list of sites you allowed for each folder, which folders you switched "any site" on for, which you switched
+automation mode on for, which folders you always allow, and which of those you stopped, in the browser's local storage on
+your computer. Removing a site in the popup deletes it from the list, switching a setting off deletes it, and removing the
+extension deletes them all. Until the browser closes, it also keeps the number of the tab it opened itself, so that it can
+close it.
 
 ## What it never does
 - It never sends anything to a server of ours. We run no server for it.
 - It keeps no browsing history.
 - It does not sell or share your data.
-- It never reads a tab you did not share.
+- It never reads a tab you opened and did not share.
 
 ## What a shared tab can open
 While you share a tab, it can open only the sites you allowed; the browser blocks any other. For a few seconds after your
@@ -56,6 +59,40 @@ agent to such a site, so watch the tab and press Stop if it goes somewhere you d
 too, until you switch it off; switching it off takes effect at once. The share code, Stop, the idle and lock ending, and
 the refusal to type passwords are the same either way.
 
+**Automation mode.** Also a switch for each folder, off until you switch it on. While it is on, your agent can open, switch
+and close its own tabs on any http or https site, signed in as you, and locking the screen or being away does not end the
+share. Stop switches it off.
+
+## Always allow
+The popup has a switch for each folder, "Always allow" that folder. It is off until you switch it on. While it is on, and
+an agent session of that folder waits, ADE Browser opens a new background tab on the first site you allowed for the folder
+and shares it, with no click from you. It opens nothing for a folder with no allowed site, while the screen is locked or
+after five idle minutes, or while another tab is shared. It never takes a tab you opened.
+
+ADE Browser attaches the browser's debugger to the new tab first, then reads the tab's address to check it. Until that
+check passes, nothing is shared and your agent can't read or act in the tab. If the tab is on a site you did not allow, it is
+closed and not shared. While "any site" or automation mode is on for the folder, any http or https site counts as allowed.
+The popup says when a tab was not shared, and why.
+
+What you give up:
+- There is no code to check: any agent session of that folder that your ADE hub names gets a tab.
+- You don't start each share. Your agent can use every site on that folder's list, signed in as you, when you are not
+  looking.
+- A tab can be shared that you did not pick.
+
+Stop, Cancel on the browser's bar or closing that tab ends the share, and nothing opens for the folder until you press
+"Resume" in the popup, share a tab with it yourself, or switch "Always allow" on again. After a locked screen or idle
+minutes, a new tab opens once you are back. With "any site" or
+automation mode on too, your agent can go on from that tab to any site.
+
+ADE Browser closes the tab it opened when the share ends, **even if you are using that tab** then, so don't keep your own
+work in it. To keep the tab, share it yourself while it is still opening. The tab can stay open, no longer shared, when:
+- the page asks before it closes ("Leave site?") and you stay;
+- the browser refuses to close it, for example while you drag a tab; ADE Browser tries a few more times, then leaves it
+  until the extension next starts;
+- the browser restarts, or the extension is updated or restarts at the wrong moment.
+
+## What the browser's block does not cover
 This is about what the tab opens, not every byte that leaves it:
 - A page you allowed still loads its own images, scripts and frames, from any site, as it does without ADE Browser.
 - A link can still open another site inside a frame of the page.

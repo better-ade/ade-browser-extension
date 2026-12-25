@@ -8,15 +8,15 @@ The text for the store's dashboard (story BX11). Brave installs from the same li
 is also the manifest's description, which the store shows from the package.
 
 ## Summary
-Lets your ADE agent read and act in one tab you share, on sites you allow. It needs ADE running on the same computer.
+Lets your ADE agent use, on sites you allow, one tab you share or its own for a folder you always allow. Needs ADE on this computer.
 
 ## Description
-ADE Browser lets an ADE agent use one tab in your own Chrome or Brave while you watch.
+ADE Browser lets an ADE agent use one tab in your own Chrome or Brave.
 
 It does nothing without ADE on the same computer. It talks only to the ADE hub there, over native messaging; without
 ADE there is nothing for it to connect to.
 
-It works only in a tab you share:
+It works only in a tab you share, unless you always allow a folder (below):
 - When your agent needs a browser, it asks for a tab and shows a short code. Open ADE Browser's popup on the tab, check
   the code, and share it.
 - You allow each site for each folder. While a tab is shared, it can open only those sites. Stop the share to go
@@ -29,13 +29,19 @@ It works only in a tab you share:
   on, your agent can open, switch and close its own tabs on any http or https site, signed in as you, without asking
   before each click or key, and locking the screen or being away does not end the share. It never types into a password
   field. It works only in the tab you shared and the tabs it opened itself. Stop switches it off and ends the share.
+- The third is "Always allow", also a switch in the popup for one folder, off until you switch it on. While it is on, any
+  agent session of that folder gets a new background tab on the first site you allowed for it, with no click and no code
+  to check, signed in as you on the sites you allowed for that folder (on any http or https site, while "any site" or
+  automation mode is on for it too). It never takes a tab you opened, and opens nothing for a folder with no allowed site
+  or while you are away. It closes its tab when the share ends, even if you are using that tab; a tab can stay open if the
+  page asks before it closes, or if the browser or the extension restarts. After you press Stop, nothing opens until you press "Resume", share a tab yourself or switch it on again.
 - While a tab is shared, the button's badge reads ADE and the browser shows its "started debugging this browser" bar.
 - Stop in the popup ends the share at once. So do closing the tab, Cancel on the browser's bar and, outside automation
   mode, locking the screen or five idle minutes.
 
 While a tab is shared, your agent can read its text, its structure and screenshots, and act in it on the sites you
-allowed, or on any site while "any site" is on for that folder. ADE Browser sends what it reads only to the ADE hub on your computer. Your agent may then send it to the AI
-model service you set up in ADE, under your own account.
+allowed, or on any site while "any site" is on for that folder.
+ADE Browser sends what it reads only to the ADE hub on your computer. Your agent may then send it to the AI model service you set up in ADE, under your own account.
 
 ADE Browser is open source: https://github.com/better-ade/ade-browser-extension
 
@@ -53,20 +59,25 @@ ADE Browser does nothing on its own: it needs ADE running on the same computer.
 6. Press Stop in the popup to end the share.
 
 ## Single purpose
-Let an ADE agent read and act only in a tab you share, on sites you allow, in your own Chrome or Brave. It does nothing without ADE on the same computer.
+Let an ADE agent read and act only in a tab you share, on sites you allow, in your own Chrome or Brave. For a folder you always allow, it opens and shares a tab of its own, with no click. It does nothing without ADE on the same computer.
 
 ## Permission justifications
 ADE Browser asks for no host permissions and has no content scripts.
 
 ### debugger
 To read and act in the one tab you share, ADE Browser attaches the browser's debugger to that tab only, after you
-press a button that says it shares the tab. Every call goes through a fixed list of allowed methods, and each command is
+press a button that says it shares the tab, or, for a folder you switched "Always allow" on for, to a new tab it opens
+itself. It attaches to that tab first, then uses the debugger to check that the tab is on a site you allowed (any http or
+https site, while "any site" or automation mode is on for that folder); only then is the tab shared and can the agent act
+in it. If the check fails, the tab is closed. Every call goes through a fixed list of allowed methods, and each command is
 checked against the sites you allowed (or, while you have "any site" switched on for that folder, checked to be http
 or https). The browser shows its "started debugging this browser" bar the whole time; Cancel there ends the share.
 
 ### storage
-To keep the list of sites you allowed for each folder, in the browser's local storage on your computer. Nothing else is
-stored but whether you switched "any site" on for a folder, and only the popup changes either.
+To keep the list of sites you allowed for each folder, in the browser's local storage on your computer. It also
+stores, for each folder, whether you switched "any site", automation mode or "Always allow" on, and whether you stopped a
+folder you always allow; only you change these, in the popup or by ending a share. Until the browser closes it keeps the
+number of the tab it opened itself, to close it.
 
 ### nativeMessaging
 To talk to the ADE hub on the same computer, through the native messaging host ADE installs. This is the only place ADE
@@ -74,11 +85,12 @@ Browser sends anything. Without ADE there is nothing to connect to, and the exte
 
 ### activeTab
 To read the address of the tab you clicked ADE Browser's button on, so the popup can show its site and offer to allow
-or share it. It gives no access to any other tab.
+or share it. It gives no access to any other tab. The tab opened for a folder you always allow does not use it.
 
 ### idle
 To end the share when the screen locks or the computer has been idle for five minutes, so an agent does not keep a tab
-while you are away.
+while you are away (automation mode is the exception), and to open a tab for a folder you always allow only while you are
+at the computer.
 
 ### declarativeNetRequest
 To keep the shared tab on the sites you allowed. While you share a tab, the browser blocks that tab from opening any
@@ -93,7 +105,8 @@ No. All of ADE Browser's code is in the package. It loads no code from elsewhere
 
 ## Privacy practices
 Data usage, one answer for each kind of data the dashboard lists:
-- Website content: Yes. The text, structure and screenshots of the one tab you share, on sites you allowed (any site,
+- Website content: Yes. The text, structure and screenshots of the one tab you share, or of the tab opened for a folder
+  you always allow, on sites you allowed (any site,
   including ones you are signed in to, while you have "any site" switched on for the folder), read when your ADE agent
   asks. A screenshot also shows any frames the page embeds from other sites.
 - Web history: Yes. The shared tab's address, read to check it against the sites you allowed (or, with "any site" on, to check it is http or https); its site goes to the ADE

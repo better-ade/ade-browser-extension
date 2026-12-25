@@ -14,7 +14,7 @@ command -v openssl >/dev/null 2>&1 || fail "openssl is needed: the gate's tests 
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT; out="$T/ext-tests.tap"
 # node 22 and newer take the arguments as globs, not a folder: the shell names each test file
 node --test --test-reporter=tap extension/test/*.test.mjs >"$out" 2>&1 || { cat "$out" >&2; fail "the extension's node tests failed"; }
-# stories BX1, BX2, BX5, BX5a, BX6, BX6a, BX9, BX11, BX12, BX15 and BX17: each acceptance criterion is one top-level test by that name, and it passed
+# stories BX1, BX2, BX5, BX5a, BX6, BX6a, BX9, BX11, BX12, BX15, BX16 and BX17: each acceptance criterion is one top-level test by that name, and it passed
 for name in manifest_is_minimal share_attaches_one_tab badge_shows_driving stop_detaches_at_once closed_or_cancelled_stops \
   cdp_policy_allowlist no_dynamic_code_and_one_cdp_door no_private_key idle_or_lock_stops code_and_hello \
   site_added_only_from_popup share_needs_allowed_origin command_refused_off_list navigate_target_checked redirect_pauses \
@@ -34,7 +34,9 @@ for name in manifest_is_minimal share_attaches_one_tab badge_shows_driving stop_
   any_site_off_takes_effect_now any_site_other_guards_stay any_site_popup any_site_words any_site_in_chrome \
   automation_off_by_default automation_only_from_popup automation_per_folder automation_any_site automation_no_idle_stop \
   automation_tabs automation_stop automation_no_passwords automation_popup connects_at_browser_start \
-  automation_stop_always_off automation_off_without_a_session automation_popup_no_only_these_sites automation_share_adds_no_site; do
+  automation_stop_always_off automation_off_without_a_session automation_popup_no_only_these_sites automation_share_adds_no_site \
+  trust_only_from_popup untrusted_opens_nothing trusted_gets_own_tab own_tab_checked_before_shared no_site_no_tab \
+  stop_holds idle_then_back trust_is_per_hub_and_folder listing_says_so own_tab_in_chrome; do
   grep -qE "^ok [0-9]+ - $name\$" "$out" || { cat "$out" >&2; fail "no passing extension test named $name"; }
 done
 grep -qE "^# fail 0$" "$out" || { cat "$out" >&2; fail "the extension's node tests report failures"; }
