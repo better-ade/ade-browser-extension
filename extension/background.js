@@ -161,6 +161,7 @@ export function createBackground(chrome, port, opts = {}) {
     const of = async (e) => ({ sites: await sites.list(e.hub, e.folder), anySite: await sites.anySite(e.hub, e.folder),
       automation: await sites.automation(e.hub, e.folder) });
     v.waiting = await Promise.all(v.waiting.map(async (e) => ({ ...e, ...(await of(e)) })));
+    v.automating = await sites.automating();   // so the popup can switch one off with no session waiting
     if (v.shared) {
       Object.assign(v.shared, await of(v.shared));
       v.shared.paused = !(await sites.allowed(v.shared.hub, v.shared.folder, v.shared.origin));
@@ -283,9 +284,9 @@ export function createBackground(chrome, port, opts = {}) {
     }
     badge("");
     // story BX19: the person's Stop, or the debugging bar's Cancel, switches automation mode off too
-    if (s.auto && (reason === "person" || reason === "browser")) {
-      off = Promise.all([off, sites.setAutomation(s.hub, s.folder, false).catch(() => {})]);
-    }
+    // whether or not the share had read the switch yet (it may still be starting)
+    // Not waited for: it reads as off from this call on, and the write may queue behind a read that is still in flight
+    if (reason === "person" || reason === "browser") sites.setAutomation(s.hub, s.folder, false).catch(() => {});
     await off;
     await gate.clear(s);
     for (const [id, owner] of pending) {
@@ -755,7 +756,10 @@ export function createBackground(chrome, port, opts = {}) {
     else if (msg.type === "stop") work = stop("person").then((was) => ({ ok: true, stopped: was }));
     else if (msg.type === "allow") work = allow(msg);
     else if (msg.type === "any_site") work = allow(msg, () => sites.setAnySite(msg.hub, msg.folder, msg.on));
-    else if (msg.type === "automation") work = allow(msg, () => setAutomation(msg.hub, msg.folder, msg.on));
+    else if (msg.type === "automation") {   // switching off needs no waiting session
+      work = msg.on === false ? setAutomation(msg.hub, msg.folder, false).then(followList).then(() => ({ ok: true }))
+        : allow(msg, () => setAutomation(msg.hub, msg.folder, msg.on));
+    }
     else if (msg.type === "remove") work = sites.remove(msg.hub, msg.folder, msg.origin).then(followList).then(() => ({ ok: true }));
     else return false;
     work.then(sendResponse, (e) => sendResponse({ ok: false, error: String((e && e.message) || e) }));

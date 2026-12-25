@@ -4,7 +4,7 @@
 // holds true; while on, every http and https origin is allowed for that folder, and the list is kept as it is.
 
 // Story BX19: the folder's "automation mode" switch, under "|auto|<hub id>|<folder>", read the same way; while on, any
-// http or https origin is allowed too.
+// http or https origin is allowed too. Switched off, it reads as off even when storage could not remove it.
 
 // the origin of an http or https address, or null for anything else (chrome:, file:, data:, javascript:, about: ...)
 export function originOf(url) {
@@ -28,6 +28,7 @@ function isOrigin(o) { return typeof o === "string" && !o.includes("*") && origi
 
 export function createSites(storage) {
   let queue = Promise.resolve();
+  const stopped = new Set();   // automation keys switched off here, until storage has taken it
   // reads and writes run one after another, so two changes at once both land
   function inTurn(fn) {
     const run = queue.then(fn);
@@ -39,6 +40,7 @@ export function createSites(storage) {
   const read = async (key) => listIn(await storage.get(key), key);
   const flag = (key) => "|any|" + key;
   const autoFlag = (key) => "|auto|" + key;
+  const autoOn = (got, key) => !stopped.has(key) && own(got, autoFlag(key)) === true;
   function list(hub, folder) {
     const key = keyOf(hub, folder);
     if (key === null) return Promise.resolve([]);
@@ -58,13 +60,30 @@ export function createSites(storage) {
   function automation(hub, folder) {
     const key = keyOf(hub, folder);
     if (key === null) return Promise.resolve(false);
-    return inTurn(async () => own(await storage.get(autoFlag(key)), autoFlag(key)) === true);
+    return inTurn(async () => autoOn(await storage.get(autoFlag(key)), key));
   }
   function setAutomation(hub, folder, on) {
     const key = keyOf(hub, folder);
     if (key === null) return Promise.reject(new Error("no list for that folder"));
     if (typeof on !== "boolean") return Promise.reject(new Error("automation mode is switched on or off"));
-    return inTurn(() => (on ? storage.set({ [autoFlag(key)]: true }) : storage.remove(autoFlag(key))));
+    if (!on) stopped.add(key);   // at once, ahead of the queue's writes
+    return inTurn(async () => {
+      if (on) {
+        await storage.set({ [autoFlag(key)]: true });
+      } else {
+        try { await storage.remove(autoFlag(key)); } catch (e) { await storage.set({ [autoFlag(key)]: false }); }
+      }
+      stopped.delete(key);
+    });
+  }
+  // every folder whose automation switch is on, whether or not a session is waiting for it
+  function automating() {
+    return inTurn(async () => {
+      const got = await storage.get(null);
+      return Object.keys(got || {}).filter((k) => k.startsWith("|auto|")).map((k) => k.slice("|auto|".length))
+        .filter((k) => k.includes("|") && autoOn(got, k))
+        .map((k) => ({ hub: k.slice(0, k.indexOf("|")), folder: k.slice(k.indexOf("|") + 1) }));
+    });
   }
   // any http or https site, by either switch: the gate then has no rules
   async function open(hub, folder) {
@@ -76,7 +95,7 @@ export function createSites(storage) {
     if (key === null || !isOrigin(origin)) return false;
     return inTurn(async () => {
       const got = await storage.get([flag(key), autoFlag(key), key]);
-      return own(got, flag(key)) === true || own(got, autoFlag(key)) === true || listIn(got, key).includes(origin);
+      return own(got, flag(key)) === true || autoOn(got, key) || listIn(got, key).includes(origin);
     });
   }
   function add(hub, folder, origin) {
@@ -100,5 +119,5 @@ export function createSites(storage) {
       else await storage.set({ [key]: left });
     });
   }
-  return Object.freeze({ list, allowed, add, remove, anySite, setAnySite, automation, setAutomation, open });
+  return Object.freeze({ list, allowed, add, remove, anySite, setAnySite, automation, setAutomation, automating, open });
 }

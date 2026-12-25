@@ -167,7 +167,7 @@ export function world({ attachError = null, detachError = null, send = null, sit
         get: async (key) => {
           log.push(["storage.get", key]);
           const out = {};
-          for (const k of [].concat(key)) if (store.has(k)) out[k] = copy(store.get(k));
+          for (const k of key === null ? [...store.keys()] : [].concat(key)) if (store.has(k)) out[k] = copy(store.get(k));
           if (w.holdStorage) { w.holdStorage = false; return new Promise((resolve) => w.heldStorage.push(() => resolve(out))); }
           return out;
         },

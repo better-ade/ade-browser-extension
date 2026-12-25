@@ -32,7 +32,7 @@ export function popupModel(state, tabOrigin = null) {
       automation: sh.automation === true,
       autoLabel: autoLabel(sh.automation === true, sh.folder),
       anyLabel: (sh.anySite === true ? "Turn off any site for " : "Allow any site for ") + sh.folder,
-      only: sh.anySite === true ? "" : "This tab can open only these sites. Stop to go elsewhere.",
+      only: sh.anySite === true || sh.automation === true ? "" : "This tab can open only these sites. Stop to go elsewhere.",
       allow: paused && origin ? "Allow " + origin + " for " + sh.folder : "",
       sites: origins(sh.sites).map((o) => ({ origin: o, label: "Remove " + o })),
     };
@@ -49,7 +49,13 @@ export function popupModel(state, tabOrigin = null) {
         anySite, anyLabel: (anySite ? "Turn off any site for " : "Allow any site for ") + e.folder,
         allowed, allow: here !== null && !allowed ? "Allow " + here + " for " + e.folder + " and share this tab" : "" };
     });
-  return { shared, items, origin: here, error: str(s.error) };
+  // on for a folder with no button above: it can still be switched off
+  const shown = (e) => (shared && shared.hub === e.hub && shared.folder === e.folder)
+    || items.some((i) => i.hub === e.hub && i.folder === e.folder);
+  const others = (Array.isArray(s.automating) ? s.automating : [])
+    .filter((e) => e && typeof e.folder === "string" && typeof e.hub === "string" && !shown(e))
+    .map((e) => ({ folder: e.folder, hub: e.hub, label: autoLabel(true, e.folder) }));
+  return { shared, items, others, origin: here, error: str(s.error) };
 }
 
 export function render(doc, root, model, actions) {
@@ -126,6 +132,12 @@ export function render(doc, root, model, actions) {
     }
   } else {
     parts.push(el("p", "No agent session is waiting for a tab."));
+  }
+  for (const other of model.others || []) {
+    const b = el("button");
+    b.append(el("span", other.label), el("span", "Hub: " + other.hub));
+    b.addEventListener("click", () => actions.automation(other.hub, other.folder, false));
+    parts.push(el("p", autoWarning(other.folder)), b);
   }
   if (model.error) parts.push(el("p", model.error));
   root.replaceChildren(...parts);

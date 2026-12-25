@@ -275,6 +275,72 @@ test("automation_popup", async () => {
   assert.match(on.text, /Automation mode is on for projects\/a: the agent opens and uses its own tabs on any website, signed in as you, without asking\. It does not stop when you are away\. Stop ends it\./);
 });
 
+test("automation_stop_always_off", async (t) => {
+  await t.test("Stop while the share is still starting switches it off", async () => {
+    const { w, share, bg } = setup({ sites: ON });
+    w.holdStorage = true;   // the site check: the folder's switch is not read yet
+    const sharing = share();
+    await settle(30);
+    const stopping = w.fromPopup({ type: "stop" });
+    await settle(30);
+    w.heldStorage.shift()();
+    assert.equal((await stopping).ok, true);
+    assert.equal((await sharing).ok, false);
+    assert.equal(bg.state().shared, null);
+    await settle(30);
+    assert.equal(w.store.has(FLAG), false);
+  });
+  await t.test("a removal that fails still leaves it off, also for the worker after this one", async () => {
+    const { w, share } = setup({ sites: ON });
+    await share();
+    w.chrome.storage.local.remove = async () => { throw new Error("disk"); };
+    assert.equal((await w.fromPopup({ type: "stop" })).ok, true);
+    await settle(30);
+    assert.equal(await createSites(w.chrome.storage.local).automation(HUB, "projects/a"), false);
+  });
+  await t.test("storage that takes no writes at all: this worker reads it as off", async () => {
+    const { w, share } = setup({ sites: ON });
+    await share();
+    w.chrome.storage.local.remove = w.chrome.storage.local.set = async () => { throw new Error("disk"); };
+    assert.equal((await w.fromPopup({ type: "stop" })).ok, true);
+    assert.equal((await state(w)).waiting[0].automation, false);
+    assert.equal((await share()).ok, false);   // EVIL is on no list, and the switch no longer opens it
+  });
+});
+
+test("automation_off_without_a_session", async (t) => {
+  await t.test("the popup lists it and switches it off with no session waiting", async () => {
+    const { w } = setup({ sites: ON });
+    w.host({ type: "waiting", entries: [] });
+    await settle(30);
+    const view = await state(w);
+    assert.deepEqual(view.automating, [{ hub: HUB, folder: "projects/a" }]);
+    const model = popupModel(view, EVIL);
+    const doc = fakeDocument();
+    const root = doc.createElement("div");
+    const calls = [];
+    const none = () => {};
+    render(doc, root, model, { share: none, stop: none, allow: none, allowAndShare: none, remove: none, anySite: none,
+      automation: (...a) => calls.push(a) });
+    assert.ok(findAll(root, "button").some((b) => b.children.some((c) => c.textContent === "Turn off automation mode for projects/a")));
+    assert.equal((await auto(w, false)).ok, true);
+    assert.equal(w.store.has(FLAG), false);
+    assert.deepEqual((await state(w)).automating, []);
+  });
+  await t.test("switching it on still needs a session", async () => {
+    const { w } = setup();
+    w.host({ type: "waiting", entries: [] });
+    assert.equal((await auto(w, true)).ok, false);
+    assert.equal(w.store.has(FLAG), false);
+  });
+});
+
+test("automation_popup_no_only_these_sites", () => {
+  const sh = { folder: "projects/a", hub: HUB, sites: [EVIL], origin: EVIL };
+  assert.equal(popupModel({ shared: { ...sh, automation: true } }).shared.only, "");
+  assert.notEqual(popupModel({ shared: { ...sh, automation: false } }).shared.only, "");
+});
+
 test("connects_at_browser_start", () => {
   assert.match(readFileSync(new URL("../background.js", import.meta.url), "utf8"),
     /chrome\.runtime\.onStartup\.addListener\(/);
