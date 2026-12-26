@@ -2,7 +2,12 @@
 
 ADE Browser: a Manifest V3 extension for your own Chrome or Brave. It lets an ADE agent use **one tab you share**, and
 only while you share it: you start it from the extension's popup, the badge shows when an agent is driving, and Stop, a
-closed tab, the browser's debugger bar, idle or a locked screen ends it at once.
+closed tab or the browser's debugger bar ends it at once, and so, outside automation mode, do idle or a locked screen.
+
+Two switches in the popup, each for one folder and off by default, widen this: **any site** lets that folder's shared tab
+open, and the agent act on, any http or https site; **automation mode** lets the agent open, switch and close its own tabs
+on any http or https site without asking before each act, and being idle or locked no longer ends the share. In
+automation mode it never types into a password field.
 
 The hub side (the native messaging host, the socket and the MCP server agents call) lives in
 [ade-brain](https://github.com/better-ade/ade-brain); the wire contract both sides follow is ade-brain's
