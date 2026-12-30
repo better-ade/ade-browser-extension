@@ -261,11 +261,105 @@ function selectOption(values) {
   return "selected";
 }
 
+// story BX23: what the person sees in a shared tab. showAgent runs on the main frame's document: it takes away what it drew
+// there before and, unless `off`, draws a border, a label and the agent's pointer (at x, y when given), and answers an
+// object whose step() moves them; the page can't reach that object. All of it is one element, in a closed shadow root, that
+// takes no click, no focus and no place in the accessibility tree, on top of the page's own dialogs. Shapes only, styled one
+// property at a time: a page's content policy can refuse pictures, markup and style text. With no step for 6 s (the
+// browser's own Cancel, a worker that ended) it takes itself away.
+function showAgent(x, y, off) {
+  const doc = this;
+  const view = doc.defaultView;
+  if (!view || view.top !== view || !doc.documentElement) return null;
+  for (const old of doc.querySelectorAll("[data-ade-browser]")) old.remove();
+  if (off === true) return null;
+  const add = (parent, rules, text) => {
+    const e = doc.createElement("div");
+    for (const [k, v] of Object.entries(rules)) e.style.setProperty(k, v);
+    if (text) e.textContent = text;
+    parent.append(e);
+    return e;
+  };
+  const shape = (parent, color, points) => add(parent, { position: "absolute", inset: "0", background: color,
+    "clip-path": "polygon(" + points.map(([a, b]) => a + "% " + b + "%").join(",") + ")" });
+  const dot = (parent, color, a, b) => add(parent, { position: "absolute", left: a - 4.7 + "%", top: b - 4.7 + "%", width: "9.4%",
+    height: "9.4%", "border-radius": "50%", background: color });
+  const logo = (parent, rules) => {
+    const l = add(parent, { width: "26px", height: "26px", "border-radius": "6px", background: "#f5f2ea", overflow: "hidden", flex: "none", ...rules });
+    shape(l, "#111", [[50, 21], [75.5, 35.5], [75.5, 64.5], [50, 79], [24.5, 64.5], [24.5, 35.5]]);
+    shape(l, "#f5f2ea", [[50, 26], [71.5, 38], [71.5, 62], [50, 74], [28.5, 62], [28.5, 38]]);
+    dot(l, "#111", 50, 23.4);
+    dot(l, "#111", 73.4, 63.3);
+    dot(l, "#ff5a1f", 26.6, 63.3);
+    shape(l, "#111", [[37, 43], [40, 40], [50.5, 50], [40, 60], [37, 57], [44.5, 50]]);
+    shape(l, "#ff5a1f", [[51, 54.5], [62.5, 54.5], [62.5, 58.5], [51, 58.5]]);
+    return l;
+  };
+  const host = doc.createElement("div");
+  const own = { all: "initial", display: "block", position: "fixed", inset: "0", width: "100%", height: "100%", margin: "0", padding: "0",
+    border: "0", background: "transparent", overflow: "hidden", "pointer-events": "none", "user-select": "none", "z-index": "2147483647" };
+  for (const [k, v] of Object.entries(own)) host.style.setProperty(k, v, "important");
+  host.setAttribute("data-ade-browser", "");
+  host.setAttribute("aria-hidden", "true");
+  host.setAttribute("popover", "manual");
+  const root = host.attachShadow({ mode: "closed" });
+  add(root, { position: "absolute", inset: "0", border: "5px solid #2b59ff", "box-sizing": "border-box" });
+  const label = add(root, { position: "absolute", right: "24px", bottom: "24px", display: "flex", "align-items": "center", gap: "10px",
+    padding: "10px 16px 10px 10px", "border-radius": "999px", background: "#111", color: "#fff", font: "18px system-ui, sans-serif",
+    "box-shadow": "0 2px 12px rgba(0,0,0,.35)" });
+  logo(label, { position: "relative", "border-radius": "50%" });
+  add(label, {}, "ADE agent is using this tab");
+  const pointer = add(root, { position: "absolute", left: "0", top: "0", width: "44px", height: "44px", visibility: "hidden" });
+  const arrow = add(pointer, { position: "absolute", inset: "0", filter: "drop-shadow(0 0 1px #fff) drop-shadow(0 0 1px #fff) drop-shadow(0 1px 2px rgba(0,0,0,.5))" });
+  shape(arrow, "#111", [[16.7, 8.3], [79.2, 58.3], [50, 61.7], [37.5, 91.7]]);
+  logo(pointer, { position: "absolute", left: "32px", top: "32px", "box-shadow": "0 1px 4px rgba(0,0,0,.4)" });
+  const onTop = () => {
+    try {
+      if (host.matches(":popover-open")) host.hidePopover();
+      host.showPopover();
+    } catch (e) { /* no top layer: it stays where it is */ }
+  };
+  const to = (a, b) => {
+    if (typeof a !== "number" || typeof b !== "number") return;
+    pointer.style.setProperty("transform", "translate(" + (a - 7.3) + "px," + (b - 3.7) + "px)");
+    if (pointer.style.getPropertyValue("visibility") !== "hidden") return;
+    pointer.style.setProperty("visibility", "inherit");   // it appears where it is, and glides from then on
+    pointer.getBoundingClientRect();
+    pointer.style.setProperty("transition", "transform .7s ease");
+  };
+  let timer = null;
+  const stay = () => {
+    view.clearTimeout(timer);
+    timer = view.setTimeout(() => host.remove(), 6000);
+  };
+  doc.documentElement.append(host);
+  onTop();
+  to(x, y);
+  stay();
+  return { step(what, a, b) {
+    if (!host.isConnected) return false;
+    stay();
+    if (what === "hide") host.style.setProperty("visibility", "hidden", "important");
+    if (what === "show") host.style.setProperty("visibility", "visible", "important");
+    if (what === "move" || what === "press") { onTop(); to(a, b); }
+    if (what === "press") {
+      const ring = add(root, { position: "absolute", left: a - 30 + "px", top: b - 30 + "px", width: "60px", height: "60px",
+        "box-sizing": "border-box", "border-radius": "50%", border: "5px solid #ff3b30" });
+      ring.animate([{ transform: "scale(1)", opacity: 1 }, { transform: "scale(2)", opacity: 0 }], { duration: 1000, fill: "forwards" });
+      view.setTimeout(() => ring.remove(), 1000);
+    }
+    return true;
+  } };
+}
+
+// one step of what showAgent answered (`this`)
+function showStep(what, x, y) { return this.step(what, x, y); }
+
 // Runtime.callFunctionOn runs only a function the extension ships, named here, as its exact text. BX1 shipped none; BX6
-// added selectOption (and isPassword, which BX9's focusKind replaces); BX9 adds its checks.
+// added selectOption (and isPassword, which BX9's focusKind replaces); BX9 adds its checks; BX23 what the person sees.
 export const FIXED_FUNCTIONS = Object.freeze({
   clickTarget: String(clickTarget), focusKind: String(focusKind), hitTest: String(hitTest), inTopDocument: String(inTopDocument),
-  selectOption: String(selectOption),
+  selectOption: String(selectOption), showAgent: String(showAgent), showStep: String(showStep),
 });
 
 const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);

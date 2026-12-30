@@ -39,6 +39,11 @@ It works only in a tab you share, unless you switch on automation mode or "Alway
   that tab, nothing opens for that folder until you press "Resume", share a tab with it yourself or switch it on again.
   Another folder you always allow can then get its own tab.
 - While a tab is shared, the button's badge reads ADE and the browser shows its "started debugging this browser" bar.
+- On the page itself you see a blue border, the label "ADE agent is using this tab", and your agent's own pointer, which
+  goes where it clicks. They take no clicks and are not in what your agent reads or its screenshots. The page can see
+  that they are there, and could draw the same: the badge and the browser's bar are the proof.
+- Tabs that ADE Browser or your agent opens are kept in a tab group, and leave it when the share ends. Your own tabs and
+  groups are never moved. The group is named ADE only if you allow that, with a button in the popup.
 - Stop in the popup ends the share at once. So do closing the tab, Cancel on the browser's bar and, outside automation
   mode, locking the screen or five idle minutes.
 
@@ -78,11 +83,19 @@ allowed methods, and each command is checked against the sites you allowed (or, 
 mode switched on for that folder, checked to be http or https). The browser shows its "started debugging this browser" bar
 the whole time; Cancel there ends the share.
 
+While a tab is shared, it also draws a border, a label and the agent's pointer in it, with fixed code that is part of the
+extension, so that you see what the agent does.
+
 ### storage
 To keep the list of sites you allowed for each folder, in the browser's local storage on your computer. It also
 stores, for each folder, whether you switched "any site", automation mode or "Always allow" on, and whether you stopped a
 folder you always allow; only you change these, in the popup or by ending a share. Until the browser closes it keeps the
-number of the tab it opened itself, to close it.
+number of the tab it opened itself, to close it, and of the tabs it put in a tab group, to take them out.
+
+### tabGroups
+Optional: asked for only when you press "Name the agent's tab group ADE" in the popup. It gives the tab group that holds
+the tabs ADE Browser or your agent opened the name ADE and a colour, so you can tell them from your own. It reads and
+changes no other group. Without it the group has no name, and everything else works the same.
 
 ### nativeMessaging
 To talk to the ADE hub on the same computer, through the native messaging host ADE installs. This is the only place ADE
