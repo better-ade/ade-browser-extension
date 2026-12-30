@@ -129,6 +129,7 @@ export async function startChrome() {
   });
   async function end() {
     child.kill();
+    child.stderr.destroy();   // a helper process of Chrome can hold it open, and node would wait for it
     await Promise.race([exited, wait(3000)]);
     if (!gone) { child.kill("SIGKILL"); await exited; }
     for (const s of servers) await s.end();
