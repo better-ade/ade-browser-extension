@@ -439,6 +439,73 @@ test("stop_holds", async (t) => {
     assert.equal(w.store.has(`|auto|${HUB}|${A}`), false);
     assert.deepEqual(removed(w), [8]);
   });
+  for (const [what, before, line] of [
+    ["the opening", true, /Opening a tab for projects\/a \(/],
+    ["the share", false, /Shared with projects\/a/]]) {
+    await t.test(`Stop on a popup drawn before ${what} failed holds the folder it names, and opens nothing`, async () => {
+      let w, p;
+      if (before) {
+        const s = await openingAt("loading", { sites: { ...TRUSTED, [auto(A)]: true } });
+        w = s.w;
+        p = await popupOf(w);
+        w.probeError = "boom";
+        s.release();
+      } else {
+        const s = await shared({ sites: { ...TRUSTED, [auto(A)]: true } });
+        w = s.w;
+        p = await popupOf(w);
+        await s.bg.stop("the allowed sites could not be applied");
+      }
+      await go();
+      w.probeError = null;
+      const opened = created(w).length, given = w.sent("shared").length;
+      assert.match(p.text(), line);
+      p.press("Stop");
+      await go();
+      assert.equal(heldInStore(w), true);
+      assert.equal(w.store.has(auto(A)), false);
+      w.host(NONE);
+      w.host(WAITING);
+      await go();
+      assert.equal(created(w).length, opened);
+      assert.equal(w.sent("shared").length, given);
+      p.press("Resume " + A);
+      await go();
+      assert.equal(created(w).length, opened + 1);
+    });
+  }
+  await t.test("Stop on an old popup also ends what is shared now, and holds both folders", async () => {
+    const { w } = await shared({ sites: BOTH });
+    await w.fromPopup({ type: "stop", hub: HUB, folder: B });
+    await go();
+    assert.equal(w.sent("stopped").length, 1);
+    assert.deepEqual([heldInStore(w), heldInStore(w, B)], [true, true]);
+    assert.equal(created(w).length, 1);
+  });
+  await t.test("automation mode: the person closes the tab this opened while the agent is in another", async () => {
+    const { w } = await shared({ sites: { ...TRUSTED, [auto(A)]: true } });
+    w.host({ id: 9900, folder: A, hub: HUB, cmd: "auto_tabs", args: { action: "open", url: EVIL } });
+    await go();
+    w.tabs = w.tabs.filter((id) => id !== 8);
+    w.ev.removed.fire(8);
+    await go();
+    assert.deepEqual(w.sent("stopped").map((m) => m.reason), ["tab closed"]);
+    assert.equal(heldInStore(w), true);
+    w.host(NONE);
+    w.host(WAITING);
+    await go();
+    assert.equal(created(w).length, 2);
+  });
+  await t.test("automation mode: the agent closes that tab itself, and the share goes on", async () => {
+    const { w } = await shared({ sites: { ...TRUSTED, [auto(A)]: true } });
+    w.host({ id: 9900, folder: A, hub: HUB, cmd: "auto_tabs", args: { action: "open", url: EVIL } });
+    await go();
+    w.host({ id: 9901, folder: A, hub: HUB, cmd: "auto_tabs", args: { action: "close", tab: 8 } });
+    await go();
+    assert.deepEqual(removed(w), [8]);
+    assert.deepEqual(w.sent("stopped"), []);
+    assert.equal(heldInStore(w), false);
+  });
   await t.test("the popup: the switch, a warning, Resume, and off with no session", async () => {
     const base = { folder: A, hub: HUB, hubName: "h", code: "K7Q2", sites: [OK] };
     const draw = (state, origin = OK) => {

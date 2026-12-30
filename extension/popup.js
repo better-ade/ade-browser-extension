@@ -77,7 +77,8 @@ export function popupModel(state, tabOrigin = null) {
     ? e.folder + " (" + (str(e.hubName) || str(e.hub)) + ")" : "");
   const opening = !shared && named(s.opening) ? "Opening a tab for " + named(s.opening) + "." : "";
   const failed = named(s.failed) ? "No tab was shared with " + named(s.failed) + ": " + str(s.failed.error) + "." : "";
-  return { shared, items, others, trusting, opening, failed, origin: here, error: str(s.error) };
+  const openingOf = opening ? { hub: str(s.opening.hub), folder: s.opening.folder } : null;
+  return { shared, items, others, trusting, opening, openingOf, failed, origin: here, error: str(s.error) };
 }
 
 export function render(doc, root, model, actions) {
@@ -96,12 +97,13 @@ export function render(doc, root, model, actions) {
       ...(e.held && hubName ? [button(e.resume, () => actions.resume(e.hub, e.folder))] : []),
       button(e.trustLabel, () => actions.trust(e.hub, e.folder, !e.trusted))];
   }
-  const stopButton = () => {
+  // it names the folder it was drawn for: by the press that opening or share may have ended (story BX16)
+  const stopButton = (of) => {
     const stop = el("button", "Stop");
-    stop.addEventListener("click", () => actions.stop());
+    stop.addEventListener("click", () => actions.stop(of.hub, of.folder));
     return stop;
   };
-  if (model.opening) parts.push(el("p", model.opening), stopButton());
+  if (model.opening) parts.push(el("p", model.opening), stopButton(model.openingOf));
   if (model.failed) parts.push(el("p", model.failed));
   if (model.shared) {
     const sh = model.shared;
@@ -134,7 +136,7 @@ export function render(doc, root, model, actions) {
     const auto = el("button", sh.autoLabel);
     auto.addEventListener("click", () => actions.automation(sh.hub, sh.folder, !sh.automation));
     parts.push(auto, ...trustSwitch(sh, ""));
-    parts.push(stopButton());
+    parts.push(stopButton(sh));
   } else if (model.items.length) {
     parts.push(el("p", model.origin ? "This tab: " + model.origin : "Only http and https sites can be shared."));
     for (const item of model.items) {
@@ -259,9 +261,9 @@ export async function createPopup({ chrome, document, root }) {
     if (!r || !r.ok) error = (r && typeof r.error === "string" && r.error) || "the folder was not resumed";
     await refresh();
   }
-  async function onStop() {
+  async function onStop(hub, folder) {
     error = "";
-    await ask({ type: "stop" });
+    await ask({ type: "stop", hub, folder });
     await refresh();
   }
   await refresh();

@@ -34,7 +34,9 @@ It works only in a tab you share, unless you switch on automation mode or "Alway
   to check, signed in as you on the sites you allowed for that folder (on any http or https site, while "any site" or
   automation mode is on for it too). It never takes a tab you opened, and opens nothing for a folder with no allowed site
   or while you are away. It closes its tab when the share ends, even if you are using that tab; a tab can stay open if the
-  page asks before it closes, or if the browser or the extension restarts. After you press Stop, nothing opens until you press "Resume", share a tab yourself or switch it on again.
+  page asks before it closes, or if the browser or the extension restarts. After you press Stop, or close
+  that tab, nothing opens for that folder until you press "Resume", share a tab with it yourself or switch it on again.
+  Another folder you always allow can then get its own tab.
 - While a tab is shared, the button's badge reads ADE and the browser shows its "started debugging this browser" bar.
 - Stop in the popup ends the share at once. So do closing the tab, Cancel on the browser's bar and, outside automation
   mode, locking the screen or five idle minutes.
@@ -114,7 +116,7 @@ Data usage, one answer for each kind of data the dashboard lists:
   asks. A screenshot also shows any frames the page embeds from other sites.
 - Web history: Yes. The shared tab's address, read to check it against the sites you allowed (or, with "any site" or automation mode on, to check it is http or https); its site goes to the ADE
   hub with the share. In automation mode the same holds for the tabs your agent opened, and it can list their sites. It
-  keeps no history and reads no other tab's address.
+  keeps no history and reads no other tab's address, except that of the tab you are on when you open the popup, to name its site there.
 - User activity: No. It does not watch your clicks, keys or scrolling. While a tab is shared, Chrome reports that tab's
   requests to the extension, because the setting that stops a site's service worker from getting round the list needs
   it. ADE Browser discards these reports unread: it keeps none and sends none.

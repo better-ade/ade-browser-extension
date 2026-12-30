@@ -87,7 +87,8 @@ What you give up:
 - A tab can be shared that you did not pick.
 
 Stop, Cancel on the browser's bar or closing that tab ends the share, and nothing opens for the folder until you press
-"Resume" in the popup, share a tab with it yourself, or switch "Always allow" on again. After a locked screen or idle
+"Resume" in the popup, share a tab with it yourself, or switch "Always allow" on again. Another folder you always allow
+can then get its own tab. After a locked screen or idle
 minutes, a new tab opens once you are back. With "any site" or
 automation mode on too, your agent can go on from that tab to any site.
 

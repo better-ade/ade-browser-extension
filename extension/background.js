@@ -931,9 +931,15 @@ export function createBackground(chrome, port, opts = {}) {
     await saved;
   }
 
-  // the popup's Stop, also for a tab still opening (story BX16)
-  async function stopByPerson() {
+  // the popup's Stop, also for a tab still opening (story BX16). named: the folder the pressed button was drawn for; its
+  // opening or share may have ended since, and it is held all the same
+  async function stopByPerson(named) {
     const t = opening;
+    const current = shared || (t && t.live && t.entry) || null;
+    if (typeof named.hub === "string" && typeof named.folder === "string" && !(current && sameFolder(current, named))) {
+      sites.setAutomation(named.hub, named.folder, false).catch(() => {});
+      sites.hold(named.hub, named.folder).catch(() => {});
+    }
     if (shared || !t || !t.live || !t.entry) return stop("person");
     t.live = false;
     sites.setAutomation(t.entry.hub, t.entry.folder, false).catch(() => {});   // off from this call on, as in stop
@@ -969,7 +975,7 @@ export function createBackground(chrome, port, opts = {}) {
     }
     if (msg.type === "state") work = view();
     else if (msg.type === "share") work = share(msg.tabId, msg.hub, msg.folder, msg.code);
-    else if (msg.type === "stop") work = stopByPerson().then((was) => ({ ok: true, stopped: was }));
+    else if (msg.type === "stop") work = stopByPerson({ hub: msg.hub, folder: msg.folder }).then((was) => ({ ok: true, stopped: was }));
     else if (msg.type === "allow") work = allow(msg);
     else if (msg.type === "any_site") work = allow(msg, () => sites.setAnySite(msg.hub, msg.folder, msg.on));
     else if (msg.type === "automation") {   // switching off needs no waiting session
@@ -1014,7 +1020,8 @@ export function createBackground(chrome, port, opts = {}) {
       sites.hold(opening.entry.hub, opening.entry.folder).catch(() => {});
     }
     if (!shared) return;
-    if (shared.tabId === tabId) stop("tab closed");
+    // story BX16: so too for the tab opened here while the agent is in another. One the agent closes has left s.tabs before
+    if (shared.tabId === tabId || (shared.own === tabId && shared.tabs.has(tabId))) stop("tab closed");
     else shared.tabs.delete(tabId);
   });
   // story BX2: the shared tab moved by itself (a redirect, a link): read where it is, so the popup can say "Paused"
