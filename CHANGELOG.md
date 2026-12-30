@@ -4,8 +4,15 @@
 - A per-folder "Always allow" switch in the popup, off by default: while on, a waiting agent session of that folder gets a
   new background tab on the folder's first allowed site, shared with no click. The tab is checked before it is shared and
   closed when the share ends. Stop, Cancel or closing the tab holds the folder until Resume (story BX16).
+
+## 0.2.0
+- The icon is the ADE logo (it was a placeholder folder), in the toolbar, the store listing and its pictures.
+- Automation mode, a per-folder switch in the popup, off by default: the agent opens, switches and closes its own tabs
+  on any site without asking per act, and lock or idle doesn't end the share; passwords are still never typed (story BX19).
 - A per-folder "any site" switch in the popup, off by default: while on, the site list and the browser block rules don't
   limit that folder's shared tab; the share code, Stop, idle, password and new-tab refusals are unchanged (story BX17).
+
+## 0.1.0
 - The extension shares one tab you pick with an ADE agent; Stop, a closed tab, the debugger bar, idle or a locked screen
   ends the share (story BX1, moved from ade-brain).
 - Each folder of each hub has its own list of allowed sites; every command, and every navigate's target, is checked

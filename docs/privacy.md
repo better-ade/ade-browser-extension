@@ -1,13 +1,14 @@
 # ADE Browser privacy policy
 
-ADE Browser is an extension for Chrome and Brave. It lets an ADE agent read and act in one tab you share, or
-in a tab of its own for a folder you always allow (see "Always allow" below). This policy covers the extension, and says
-plainly where what it reads can go next. Last changed 2026-12-25.
+ADE Browser is an extension for Chrome and Brave. It lets an ADE agent read and act in a tab you share, in a tab ADE
+Browser opens itself for a folder you always allow (see "Always allow" below) and, in automation mode, in tabs your agent
+opens itself. This policy covers the extension, and says plainly where what it reads can go next. Last changed 2026-12-30.
 
 ## What it reads
 Only a tab you share, only while it is shared, and only on the sites you allowed for that folder, or on any site while you
 have "any site" or automation mode switched on for it (see below). For a folder you always allow, the tab that ADE
-Browser opens for it counts as shared, with no click from you. When your ADE agent asks, ADE Browser reads that tab's:
+Browser opens for it counts as shared, with no click from you. In automation mode it also reads the tabs your agent
+opened itself. When your ADE agent asks, ADE Browser reads that tab's:
 - text;
 - structure: the page's accessibility tree, such as its headings, links and buttons;
 - screenshots, taken when the agent asks for one.
@@ -15,8 +16,8 @@ Browser opens for it counts as shared, with no click from you. When your ADE age
 A page can embed frames from other sites, such as ads or videos. A screenshot shows them, and the page's text and
 structure can include them.
 
-It also reads the shared tab's address, to check it against the sites you allowed (with "any site" on, to check it is
-http or https), and tells the ADE hub its site when
+It also reads the shared tab's address, to check it against the sites you allowed (with "any site" or automation mode
+on, to check it is http or https), and tells the ADE hub its site when
 it is shared. The store counts this as web history; ADE Browser keeps none. When you click its button, the popup reads
 the address of the tab you are on, to show its site; that stays in the browser unless you share the tab.
 
@@ -25,7 +26,8 @@ site's service worker from getting round your allowed sites. ADE Browser discard
 sends none.
 
 The browser's debugger bar ("started debugging this browser") shows the whole time a tab is shared. Cancel on that
-bar, Stop in the popup, closing the tab or, outside automation mode, locking the screen ends the share.
+bar, Stop in the popup, closing the tab or locking the screen ends the share. In automation mode, locking the screen does
+not end it.
 
 ## Where it goes
 ADE Browser sends what it reads only to the ADE hub on the same computer, over the browser's native messaging. It has
@@ -46,7 +48,8 @@ close it.
 - It never sends anything to a server of ours. We run no server for it.
 - It keeps no browsing history.
 - It does not sell or share your data.
-- It never reads a tab you opened and did not share.
+- It never reads a tab you opened and did not share. The only other tabs it reads are the one it opens itself for a folder
+  you always allow and, while automation mode is on, those your agent opened itself.
 
 ## What a shared tab can open
 While you share a tab, it can open only the sites you allowed; the browser blocks any other. For a few seconds after your
@@ -59,9 +62,12 @@ agent to such a site, so watch the tab and press Stop if it goes somewhere you d
 too, until you switch it off; switching it off takes effect at once. The share code, Stop, the idle and lock ending, and
 the refusal to type passwords are the same either way.
 
-**Automation mode.** Also a switch for each folder, off until you switch it on. While it is on, your agent can open, switch
-and close its own tabs on any http or https site, signed in as you, and locking the screen or being away does not end the
-share. Stop switches it off.
+**Automation mode.** A second switch for each folder, off until you switch it on. While it is on, your agent can open,
+switch and close its own tabs on any http or https site, including ones you are signed in to, and read and act in them
+and in the shared tab without asking you before each click or key. Locking the screen or being away does not end the
+share. It never types into a password field, and it does not reach your other tabs. A page's own text could steer the
+agent, so switch it on only for work you are willing to leave to your agent. Stop, or Cancel on the debugger bar,
+switches it off and ends the share.
 
 ## Always allow
 The popup has a switch for each folder, "Always allow" that folder. It is off until you switch it on. While it is on, and
