@@ -252,6 +252,11 @@ export function createBackground(chrome, port, opts = {}) {
       mine.origin = origin;
     }
     try { mine.auto = await sites.automation(hub, folder); } catch (e) { mine.auto = false; }
+    // story BX16: opened while the person is away, so only with automation mode on
+    if (own !== null && away && !mine.auto && shared === mine) {
+      shared = null;
+      return { ok: false, error: endedText("idle") };
+    }
     // story BX6a: the last ref number a worker before this one handed out; a share that can't read it is not made, since
     // its refs could be ones an agent kept from before the restart
     try {
@@ -343,6 +348,9 @@ export function createBackground(chrome, port, opts = {}) {
         // Chrome bypasses service workers only while Network is on; its events are dropped by onEvent, unread
         await cdp("Network.enable", { maxTotalBufferSize: 0, maxResourceBufferSize: 0, maxPostDataSize: 0 }, owner);
         await cdp("Network.setBypassServiceWorker", { bypass: true }, owner);
+        // story BX16: Chrome holds each mouse event 5 s in a tab that is not in front, and may never hand it to the page;
+        // with this the page counts as seen and focused, until the detach
+        await cdp("Emulation.setFocusEmulationEnabled", { enabled: true }, owner);
         await cdp("Accessibility.getFullAXTree", { depth: 1 }, owner);
       })().then(() => { clearTimer(timer); resolve(true); }, (e) => { clearTimer(timer); reject(e); });
     });
@@ -398,8 +406,8 @@ export function createBackground(chrome, port, opts = {}) {
   // story BX16: looks for a trusted folder that waits, and opens its tab; called whenever that may have changed
   function openNext() {
     if (opening) { opening.again = true; return; }
-    if (shared || away || !waiting.length) return;
-    const t = opening = { live: true, again: false, entry: null, tabId: null, taken: null, why: NOT_OPENED };
+    if (shared || !waiting.length) return;
+    const t = opening = { live: true, again: false, entry: null, auto: false, tabId: null, taken: null, why: NOT_OPENED };
     openOwn(t).catch(() => false).then((done) => {
       if (!done && t.live && t.entry) {
         const { hub, folder, hubName } = t.entry;
@@ -416,13 +424,16 @@ export function createBackground(chrome, port, opts = {}) {
     });
   }
 
-  // the first waiting folder that is trusted, not held and has a site on its list: { entry, site } or null
-  async function pick() {
+  // the first waiting folder that is trusted, not held and has a site on its list: { entry, site, auto } or null; while
+  // the person is away (here is false), only one with automation mode on
+  async function pick(here) {
     for (const entry of waiting) {
       if (skip.has(keyOfEntry(entry))) continue;
       const { trusted, held } = await sites.trust(entry.hub, entry.folder);
       const [site] = trusted && !held ? await sites.list(entry.hub, entry.folder) : [];
-      if (site) return { entry, site };
+      if (!site) continue;
+      const auto = await sites.automation(entry.hub, entry.folder);
+      if (here || auto) return { entry, site, auto };
     }
     return null;
   }
@@ -430,10 +441,11 @@ export function createBackground(chrome, port, opts = {}) {
   // true once the tab is shared
   async function openOwn(t) {
     await leftOver;
-    const found = await pick();
-    if (!found || !t.live || !(await inUse()) || !t.live || shared) return false;
+    const found = await pick(await inUse());
+    if (!found || !t.live || shared || (away && !found.auto)) return false;
     if (!waiting.some((e) => keyOfEntry(e) === keyOfEntry(found.entry))) return false;
     t.entry = found.entry;
+    t.auto = found.auto;
     const { hub, folder, code } = found.entry;
     const { id } = await chrome.tabs.create({ url: found.site, active: false });
     if (t.taken === id) return false;   // the person shared it before Chrome said which tab it is
@@ -935,6 +947,7 @@ export function createBackground(chrome, port, opts = {}) {
   // opening or share may have ended since, and it is held all the same
   async function stopByPerson(named) {
     const t = opening;
+    if (t && !t.entry) t.live = false;   // it may be picking the folder being stopped; it picks again, and sees the hold
     const current = shared || (t && t.live && t.entry) || null;
     if (typeof named.hub === "string" && typeof named.folder === "string" && !(current && sameFolder(current, named))) {
       sites.setAutomation(named.hub, named.folder, false).catch(() => {});
@@ -1006,7 +1019,7 @@ export function createBackground(chrome, port, opts = {}) {
   chrome.idle.onStateChanged.addListener((s) => {
     away = s === "idle" || s === "locked";
     if (away) {
-      cancelOpening();
+      if (opening && !opening.auto) cancelOpening();
       if (!(shared && shared.auto)) stop("idle");
     } else {   // story BX16: the person is back
       skip.clear();

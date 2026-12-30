@@ -8,7 +8,7 @@ Three switches in the popup, each for one folder and off by default, widen this:
 tab open, and the agent act on, any http or https site; **automation mode** lets the agent open, switch and close its own
 tabs on any http or https site without asking before each act, and being idle or locked no longer ends the share (it never
 types into a password field); **Always allow** opens a background tab on the folder's first allowed site and shares it,
-with no click, when an agent session of that folder waits.
+with no click, when an agent session of that folder waits; while you are away, only with automation mode on for it too.
 
 The hub side (the native messaging host, the socket and the MCP server agents call) lives in
 [ade-brain](https://github.com/better-ade/ade-brain); the wire contract both sides follow is ade-brain's

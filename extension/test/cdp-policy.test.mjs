@@ -13,6 +13,7 @@ const LIST = [
   "Page.getFrameTree",   // story BX2: the guard reads the main frame's committed address (read-only)
   "DOM.describeNode",    // story BX9: the checks find the page's closed shadow roots (read-only)
   "Network.enable", "Network.setBypassServiceWorker",   // story BX12: a shared tab's page loads skip service workers
+  "Emulation.setFocusEmulationEnabled",   // a click in a tab in the background reaches the page
 ];
 const NETWORK = { maxTotalBufferSize: 0, maxResourceBufferSize: 0, maxPostDataSize: 0 };   // story BX12: nothing kept
 const REFUSED = [
@@ -34,7 +35,8 @@ test("cdp_policy_allowlist", async (t) => {
     // Page.navigate needs an http or https url (story BX2, navigate_target_checked); a mouse event a plain left click's
     // part (story BX6a, mouse_door_only_left_clicks)
     const valid = { "Page.navigate": { url: "https://example.test/" }, "Input.dispatchMouseEvent": { type: "mouseMoved", x: 1, y: 1, button: "none" },
-      "Network.enable": NETWORK, "Network.setBypassServiceWorker": { bypass: true } };
+      "Network.enable": NETWORK, "Network.setBypassServiceWorker": { bypass: true },
+      "Emulation.setFocusEmulationEnabled": { enabled: true } };
     for (const m of LIST.filter((m) => m !== "Runtime.callFunctionOn")) {
       assert.doesNotThrow(() => checkCdp(m, valid[m] || {}), m);
     }
@@ -45,6 +47,11 @@ test("cdp_policy_allowlist", async (t) => {
     }
     for (const p of [undefined, null, {}, { ...NETWORK, maxPostDataSize: 1 }, { ...NETWORK, reportDirectSocketTraffic: true }]) {
       assert.throws(() => checkCdp("Network.enable", p), /^Error: not allowed/, JSON.stringify(p));
+    }
+  });
+  await t.test("the tab is only ever told it has the focus", () => {
+    for (const p of [undefined, null, {}, { enabled: false }, { enabled: 1 }, { enabled: true, more: 1 }]) {
+      assert.throws(() => checkCdp("Emulation.setFocusEmulationEnabled", p), /^Error: not allowed/, JSON.stringify(p));
     }
   });
   await t.test("everything else is refused", () => {

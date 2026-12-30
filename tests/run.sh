@@ -36,7 +36,7 @@ for name in manifest_is_minimal share_attaches_one_tab badge_shows_driving stop_
   automation_tabs automation_stop automation_no_passwords automation_popup connects_at_browser_start \
   automation_stop_always_off automation_off_without_a_session automation_popup_no_only_these_sites automation_share_adds_no_site \
   trust_only_from_popup untrusted_opens_nothing trusted_gets_own_tab own_tab_checked_before_shared no_site_no_tab \
-  stop_holds idle_then_back trust_is_per_hub_and_folder listing_says_so own_tab_in_chrome; do
+  stop_holds stop_while_a_folder_is_picked idle_then_back trust_is_per_hub_and_folder listing_says_so own_tab_in_chrome; do
   grep -qE "^ok [0-9]+ - $name\$" "$out" || { cat "$out" >&2; fail "no passing extension test named $name"; }
 done
 grep -qE "^# fail 0$" "$out" || { cat "$out" >&2; fail "the extension's node tests report failures"; }

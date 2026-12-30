@@ -75,7 +75,7 @@ export function world({ attachError = null, detachError = null, send = null, sit
   const w = { log, ev, inflight, store, badge: undefined, holdHistory: false, noTabUrls: false, entryId: 10, frame: undefined,
     earlier: "about:blank", later: "https://forward.test/", holdStorage: false, heldStorage: [], enableError: null, atFirst: false,
     frameId: "MAIN", dialogAtShare: false, probeError: null, holdEnable: false, heldEnable: null, probes: [], session, sessionGetError: null, sessionSetError: null,
-    rules: new Map(rules.map((x) => [x.id, x])), rulesError: null, holdRules: false, heldRules: null, bypasses: [], bypassError: null,
+    rules: new Map(rules.map((x) => [x.id, x])), rulesError: null, holdRules: false, heldRules: null, bypasses: [], bypassError: null, focuses: [], focusError: null,
     tabs: [7], removeError: null, idleState: "active" };
   let enables = 0;   // the attaches whose share's Page.enable has been answered
   let probed = 0;    // the attaches whose share's main-thread check has been made (story BX6a)
@@ -101,6 +101,11 @@ export function world({ attachError = null, detachError = null, send = null, sit
           w.probes.push(copy(params));
           if (w.dialogAtShare) return new Promise(() => {});
           return w.probeError ? Promise.reject(new Error(w.probeError)) : Promise.resolve({ nodes: [] });
+        }
+        if (method === "Emulation.setFocusEmulationEnabled") {
+          log.push(["sendCommand", target.tabId, method, "share"]);
+          w.focuses.push(copy(params));
+          return w.focusError ? Promise.reject(new Error(w.focusError)) : Promise.resolve({});
         }
         if (method === "Network.enable" || method === "Network.setBypassServiceWorker") {
           log.push(["sendCommand", target.tabId, method, "share"]);

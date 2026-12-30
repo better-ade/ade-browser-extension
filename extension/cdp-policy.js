@@ -1,11 +1,13 @@
 // story BX1: every CDP call passes this allowlist first (background.js, function cdp). A method not listed does nothing
 // until a reviewed change adds it. Story BX2 adds Page.getFrameTree, read-only: the guard reads the main frame's address.
+// Story BX16 adds Emulation.setFocusEmulationEnabled, only ever on: input to a tab in the background reaches its page.
 // Story BX9 adds DOM.describeNode, read-only: the checks before an act find the page's closed shadow roots with it.
 export const ALLOWED = Object.freeze([
   "Accessibility.getFullAXTree", "DOM.getBoxModel", "DOM.scrollIntoViewIfNeeded", "DOM.focus", "DOM.resolveNode",
   "Input.dispatchMouseEvent", "Input.dispatchKeyEvent", "Input.insertText",
   "Page.enable", "Page.captureScreenshot", "Page.navigate", "Page.getNavigationHistory",
   "Page.navigateToHistoryEntry", "Network.enable", "Network.setBypassServiceWorker", "Runtime.callFunctionOn", "Page.getFrameTree", "DOM.describeNode",
+  "Emulation.setFocusEmulationEnabled",
 ]);
 
 // story BX6: run in the page on the item a ref names (`this`), with nothing joined into their text. selectOption takes the
@@ -306,6 +308,9 @@ export function checkCdp(method, params) {
   }
   if (method === "Network.setBypassServiceWorker" && !(params && typeof params === "object" && Object.keys(params).length === 1 && params.bypass === true)) {
     throw new Error("not allowed: Network.setBypassServiceWorker with anything but bypass: true");
+  }
+  if (method === "Emulation.setFocusEmulationEnabled" && !(params && typeof params === "object" && Object.keys(params).length === 1 && params.enabled === true)) {
+    throw new Error("not allowed: Emulation.setFocusEmulationEnabled with anything but enabled: true");
   }
   if (method === "Page.navigate") {
     const url = params && typeof params === "object" ? params.url : undefined;

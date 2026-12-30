@@ -72,8 +72,12 @@ switches it off and ends the share.
 ## Always allow
 The popup has a switch for each folder, "Always allow" that folder. It is off until you switch it on. While it is on, and
 an agent session of that folder waits, ADE Browser opens a new background tab on the first site you allowed for the folder
-and shares it, with no click from you. It opens nothing for a folder with no allowed site, while the screen is locked or
-after five idle minutes, or while another tab is shared. It never takes a tab you opened.
+and shares it, with no click from you. It opens nothing for a folder with no allowed site or while another tab is
+shared. It never takes a tab you opened.
+
+While the screen is locked or after five idle minutes it opens nothing, unless automation mode is on for that folder.
+With automation mode on too, any agent session of that folder can get a tab and work in it, signed in as you, on any
+http or https site, while you are away or the screen is locked. So switch both on for a folder only if you accept that.
 
 ADE Browser attaches the browser's debugger to the new tab first, then reads the tab's address to check it. Until that
 check passes, nothing is shared and your agent can't read or act in the tab. If the tab is on a site you did not allow, it is
@@ -85,11 +89,12 @@ What you give up:
 - You don't start each share. Your agent can use every site on that folder's list, signed in as you, when you are not
   looking.
 - A tab can be shared that you did not pick.
+- With automation mode on too, all of this can happen while you are away.
 
 Stop, Cancel on the browser's bar or closing that tab ends the share, and nothing opens for the folder until you press
 "Resume" in the popup, share a tab with it yourself, or switch "Always allow" on again. Another folder you always allow
-can then get its own tab. After a locked screen or idle
-minutes, a new tab opens once you are back. With "any site" or
+can then get its own tab. When a locked screen or idle minutes
+ended the share, a new tab opens once you are back. With "any site" or
 automation mode on too, your agent can go on from that tab to any site.
 
 ADE Browser closes the tab it opened when the share ends, **even if you are using that tab** then, so don't keep your own

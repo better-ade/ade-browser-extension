@@ -32,8 +32,9 @@ It works only in a tab you share, unless you switch on automation mode or "Alway
 - The third is "Always allow", also a switch in the popup for one folder, off until you switch it on. While it is on, any
   agent session of that folder gets a new background tab on the first site you allowed for it, with no click and no code
   to check, signed in as you on the sites you allowed for that folder (on any http or https site, while "any site" or
-  automation mode is on for it too). It never takes a tab you opened, and opens nothing for a folder with no allowed site
-  or while you are away. It closes its tab when the share ends, even if you are using that tab; a tab can stay open if the
+  automation mode is on for it too). It never takes a tab you opened, and opens nothing for a folder with no allowed site.
+  While you are away it opens nothing either, unless automation mode is on for that folder. With automation mode on too,
+  your agent can get a tab and work in it, signed in as you, while you are away or the screen is locked. It closes its tab when the share ends, even if you are using that tab; a tab can stay open if the
   page asks before it closes, or if the browser or the extension restarts. After you press Stop, or close
   that tab, nothing opens for that folder until you press "Resume", share a tab with it yourself or switch it on again.
   Another folder you always allow can then get its own tab.
@@ -94,7 +95,7 @@ or share it. It gives no access to any other tab. The tab opened for a folder yo
 ### idle
 To end the share when the screen locks or the computer has been idle for five minutes, so an agent does not keep a tab
 while you are away, and to open a tab for a folder you always allow only while you are at the computer. Automation mode,
-which you switch on yourself, keeps the share running through both.
+which you switch on yourself, keeps the share running through both, and lets a folder you always allow get its tab then.
 
 ### declarativeNetRequest
 To keep the shared tab on the sites you allowed. While you share a tab, the browser blocks that tab from opening any

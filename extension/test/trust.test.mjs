@@ -338,6 +338,11 @@ test("own_tab_checked_before_shared", async (t) => {
           release();
           await changing;
           await go();
+          if (auto) {   // away, with automation mode on: the same tab goes on and is shared
+            assert.deepEqual(w.sent("shared").map((m) => m.folder), [A]);
+            assert.deepEqual([created(w).length, removed(w), heldInStore(w)], [1, [], false]);
+            return;
+          }
           assert.deepEqual(w.sent("shared").filter((m) => m.folder === A && m.code === "K7Q2"), []);
           assert.ok(removed(w).includes(8), "closed");
           // the fake gives the closed tab's id again to the tab of the session that took this one's place
@@ -546,6 +551,33 @@ test("stop_holds", async (t) => {
   });
 });
 
+test("stop_while_a_folder_is_picked", async () => {
+  // Stop is pressed while each of the reads that pick the folder is still to be answered
+  let reads = 1;
+  for (let at = 1; at <= reads; at += 1) {
+    const { w, bg } = setup();
+    const { local } = w.chrome.storage;
+    const get = local.get.bind(local);
+    let n = 0, stopping = null;
+    local.get = async (...keys) => {
+      n += 1;
+      const got = await get(...keys);
+      if (n === at && !stopping && !created(w).length) { stopping = ask(w, "stop"); await settle(5); }
+      return got;
+    };
+    w.host(WAITING);
+    await go();
+    if (!stopping) break;
+    reads = at + 1;
+    await stopping;
+    await go();
+    assert.equal(bg.state().shared, null, `Stop during read ${at}`);
+    assert.equal(heldInStore(w), true, `Stop during read ${at}`);
+    assert.deepEqual(w.tabs, [7], `Stop during read ${at}`);
+  }
+  assert.ok(reads > 2, "Stop came during the pick");
+});
+
 test("idle_then_back", async (t) => {
   for (const away of ["idle", "locked"]) {
     await t.test(away + " ends the share and closes the tab; active again opens one", async () => {
@@ -563,14 +595,74 @@ test("idle_then_back", async (t) => {
       assert.equal(created(w).length, 2);
       assert.equal(w.sent("shared").length, 2);
     });
-    await t.test(away + " when the list arrives, with no event yet, automation mode included: nothing opens", async () => {
-      const { w } = setup({ sites: { ...TRUSTED, [`|auto|${HUB}|${A}`]: true }, before: (x) => { x.idleState = away; } });
+    await t.test(away + " when the list arrives, with no event yet: nothing opens", async () => {
+      const { w } = setup({ before: (x) => { x.idleState = away; } });
       w.host(WAITING);
       await go();
       assert.deepEqual(created(w), []);
       assert.deepEqual(w.calls("idle.queryState")[0], ["idle.queryState", 300]);
     });
   }
+  const AUTO = { ...TRUSTED, [`|auto|${HUB}|${A}`]: true };
+  for (const away of ["idle", "locked"]) {
+    await t.test(away + ", with automation mode on too: the tab opens and is shared, before or after the event", async () => {
+      for (const event of [true, false]) {
+        const { w, bg } = setup({ sites: AUTO, before: (x) => { x.idleState = away; } });
+        if (event) w.goes(away);
+        w.host(WAITING);
+        await go();
+        assert.equal(created(w).length, 1);
+        assert.equal(w.sent("shared").length, 1);
+        assert.equal(bg.state().shared.folder, A);
+      }
+    });
+    await t.test(away + " with automation mode on, but not always allowed, held, or with no site: nothing opens", async () => {
+      for (const change of [{ [trustKey(A)]: undefined }, { [holdKey(A)]: true }, { [list(A)]: [] }]) {
+        const { w } = setup({ sites: { ...AUTO, ...change }, before: (x) => { x.idleState = away; } });
+        w.goes(away);
+        w.host(WAITING);
+        await go();
+        assert.deepEqual(created(w), [], JSON.stringify(change));
+      }
+    });
+    await t.test(away + " while the tab opens: kept with automation mode on, closed without", async () => {
+      for (const [sites, n] of [[AUTO, 1], [TRUSTED, 0]]) {
+        let release;
+        const { w } = setup({ sites });
+        const { create } = w.chrome.tabs;
+        w.chrome.tabs.create = async (p) => { const tab = await create(p); if (!release) await new Promise((r) => { release = r; }); return tab; };
+        w.host(WAITING);
+        await settle(30);
+        w.goes(away);
+        release();
+        await go();
+        assert.equal(created(w).length, 1);
+        assert.equal(w.sent("shared").length, n);
+        assert.equal(removed(w).length, 1 - n);
+      }
+    });
+    await t.test(away + " ends a share without automation mode, then the folder with it gets its tab", async () => {
+      const both = { type: "waiting", entries: [{ folder: B, hub: HUB, hubName: "one", code: "M3X9" }, ...WAITING.entries] };
+      const { w, bg } = setup({ sites: { ...AUTO, [trustKey(B)]: true, [list(B)]: [OK] } });
+      w.host(both);
+      await go();
+      assert.equal(bg.state().shared.folder, B);
+      w.goes(away);
+      await go();
+      assert.equal(bg.state().shared.folder, A);
+      assert.equal(created(w).length, 2);
+    });
+  }
+  await t.test("away, and the switch can't be read when the tab is shared: it is not shared", async () => {
+    const { w } = setup({ sites: AUTO });
+    w.goes("locked");
+    const { create } = w.chrome.tabs;
+    w.chrome.tabs.create = async (p) => { w.store.delete(`|auto|${HUB}|${A}`); return create(p); };
+    w.host(WAITING);
+    await go();
+    assert.deepEqual(w.sent("shared"), []);
+    assert.equal(removed(w).length, 1);
+  });
   await t.test("back before the first tab is done with: one is shared", async () => {
     let release;
     const { w } = setup();
@@ -1006,6 +1098,7 @@ test("listing_says_so", () => {
     assert.match(text, /until you press "Resume"/i, name);
   }
   assert.match(privacy, /which folders you always allow/);
+  for (const text of [listing, privacy]) assert.match(text, /With automation mode on too, [^.]*while you are away/);
   const part = (name) => listing.split(`### ${name} `)[1].split(" ##")[0];
   for (const name of ["debugger", "storage", "activeTab", "idle"]) assert.match(part(name), /always allow/i, name);
   assert.match(listing.split("## Single purpose")[1].split(" ## ")[0], /always allow/i);
@@ -1023,7 +1116,7 @@ test("own_tab_in_chrome", async (t) => {
   const shares = async () => (await c.run("t.posted.filter((m) => m.type === 'shared')"));
   await t.test("a background tab is attached, read and closed, with no tabs permission", async () => {
     assert.ok(!(await c.run("chrome.runtime.getManifest().permissions")).includes("tabs"));
-    c.pages["/"] = { html: "<!doctype html><title>own</title><body><h1>own tab</h1>" };
+    c.pages["/"] = { html: "<!doctype html><title>own</title><body><h1>own tab</h1><button onclick='clicks++'>Press</button><script>var clicks = 0</script>" };
     await c.t.trust([c.at.ok]);
     assert.ok(await until(async () => (await shares()).length === 1), "shared");
     const [tab, ...more] = await others();
@@ -1034,6 +1127,16 @@ test("own_tab_in_chrome", async (t) => {
     const snap = await c.t.command("snapshot", {});
     assert.equal(snap.ok, true, JSON.stringify(snap));
     assert.match(JSON.stringify(snap.result), /own tab/);
+    const seenText = JSON.stringify(snap.result);
+    const line = seenText.split("\\n").find((l) => l.includes("Press") && /\be\d+\b/.test(l));
+    assert.ok(line, seenText);
+    const ref = /\be\d+\b/.exec(line)[0];
+    const from = Date.now();
+    assert.deepEqual((await c.t.command("click", { ref })).result, "clicked");
+    const took = Date.now() - from;
+    assert.equal(await c.t.value(tab, "clicks"), 1, "the page got the click in a tab nobody is looking at");
+    assert.ok(took < 3000, `Chrome holds each click in a hidden tab for 5 s: ${took} ms`);
+    assert.equal((await c.run(`chrome.tabs.get(${tab})`)).active, false, "still in the background");
     await c.t.idle();
     assert.ok(await until(async () => (await others()).length === 0), "closed when the share ends");
   });

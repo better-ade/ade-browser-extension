@@ -24,7 +24,7 @@ function trustView(e) {
 }
 function trustWarning(e) {
   return e.folder + " is always allowed: any agent session of that folder gets its own tab, with no click and no code to check, "
-    + "signed in as you on its sites." + (e.held ? " You stopped it: no tab opens until you press Resume." : "");
+    + "signed in as you on its sites." + (e.automation === true ? " With automation mode on too, it also does while you are away." : "") + (e.held ? " You stopped it: no tab opens until you press Resume." : "");
 }
 
 // tabOrigin: the origin of the tab the person clicked from (activeTab), or null
