@@ -7,11 +7,13 @@
 // (act.js); once its checks pass, a main-frame navigation refuses its next call, and Chrome's own error on any of its
 // calls answers fixed text. Story BX12: the browser holds the shared tab, and the tabs an act opens, to the folder's list
 // (gate.js); a tab stopped there goes back one page, and the agent is told. Story BX16:
-// a folder the person always allows (trust) gets a tab this worker opens itself, never one of the person's. The wire contract with the native host is in .ade/context/browser-extension.md.
+// a folder the person always allows (trust) gets a tab this worker opens itself, never one of the person's. Story BX23: the
+// person sees where the agent is (show.js): a drawing in the shared tab, and the tabs opened here in a tab group. The wire contract with the native host is in .ade/context/browser-extension.md.
 import { ACT_COMMANDS } from "./act.js";
 import { checkCdp } from "./cdp-policy.js";
 import { createGate } from "./gate.js";
 import { READ_COMMANDS } from "./read.js";
+import { createGroups, createShow } from "./show.js";
 import { createSites, originOf } from "./sites.js";
 
 export const HOST = "dev.ade.browser";
@@ -159,6 +161,10 @@ export function createBackground(chrome, port, opts = {}) {
   const pending = new Map();  // command id -> the share it runs in
   const sites = createSites(chrome.storage.local);
   const gate = createGate(chrome, sites, { setTimer, clearTimer });
+  // story BX23: what the person sees; the extension draws, a test only when it asks for it (opts.show)
+  const show = opts.show === true ? createShow({ send: (method, params, owner) => cdp(method, params, owner), onList,
+    listed: (s) => sites.allowed(s.hub, s.folder, s.origin), setTimer, clearTimer }) : null;
+  const groups = createGroups(chrome);
   // story BX16. opening: the own tab being opened, { live, again, entry, tabId, taken, why }, or null; live turns false when
   // it may no longer be shared, again asks for another look once it is done with, taken is the tab the person shared by
   // hand meanwhile, and why says what failed. skip: the waiting entries not to open for, "failed" (it did not open) or
@@ -219,6 +225,7 @@ export function createBackground(chrome, port, opts = {}) {
       // the tab is the person's from here on, also one that was opened here: it is never closed by the extension
       if (opening) opening.taken = tabId;
       if (ownTabs.delete(tabId)) keepOwnTabs().catch(() => {});
+      groups.drop([tabId]);
       cancelOpening();
       if (shared && shared.tabId === tabId) before = shared;
       if (shared) replaced = stop(REPLACED);   // nothing is shared from this call on
@@ -321,6 +328,7 @@ export function createBackground(chrome, port, opts = {}) {
     ended = null;
     badge("ADE");
     post({ type: "shared", folder, hub, origin: mine.origin, code });
+    if (show) show.start(mine);
     if (own === null) sites.resume(hub, folder).catch(() => {});   // story BX16: sharing by hand ends the hold
     // the tab may have moved while Chrome connected: read where it is now, so the popup says "Paused" if it must
     try { await pageEntry(mine); } catch (e) { /* the guard reads it again before any command */ }
@@ -375,6 +383,7 @@ export function createBackground(chrome, port, opts = {}) {
   async function closeOwn(tabId, tries = CLOSE_TRIES) {
     if (!ownTabs.has(tabId) || closing.has(tabId)) return;
     closing.add(tabId);
+    if (groups.able) await groups.drop([tabId]);   // closed in its group, it could be kept as a saved one
     let gone = true;
     try {
       await chrome.tabs.remove(tabId);
@@ -451,6 +460,7 @@ export function createBackground(chrome, port, opts = {}) {
     if (t.taken === id) return false;   // the person shared it before Chrome said which tab it is
     t.tabId = id;
     ownTabs.add(t.tabId);
+    groups.add(t.tabId);
     await keepOwnTabs();
     await loaded(t.tabId, t);
     return t.live && (await share(t.tabId, hub, folder, code, t)).ok;
@@ -460,6 +470,7 @@ export function createBackground(chrome, port, opts = {}) {
   async function stop(reason, how = {}) {
     const s = shared;
     if (!s) return false;
+    if (show) show.leave(!how.detached);   // sent before the detach; not waited for
     shared = null;
     if (reason !== REPLACED) ended = reason;
     // story BX16: the tab it was opening is not shared; and the folder is held at once, ahead of storage
@@ -471,6 +482,7 @@ export function createBackground(chrome, port, opts = {}) {
       try { off = Promise.resolve(chrome.debugger.detach({ tabId: s.tabId })).catch(() => {}); } catch (e) { /* gone */ }
     }
     badge("");
+    groups.drop();
     // story BX19: the person's Stop, or the debugging bar's Cancel, switches automation mode off too
     // whether or not the share had read the switch yet (it may still be starting)
     // Not waited for: it reads as off from this call on, and the write may queue behind a read that is still in flight
@@ -517,12 +529,20 @@ export function createBackground(chrome, port, opts = {}) {
       await gate.openWindow(owner);
       if (shared !== owner) throw new Error("the share ended");
     }
+    // story BX23: the pointer goes where the mouse event does; a screenshot is of the page without what is drawn on it
+    if (show && method === "Input.dispatchMouseEvent") show.mouse(owner, sent);
+    const picture = show !== null && method === "Page.captureScreenshot";
+    if (picture) {
+      await show.hide(owner);
+      if (shared !== owner) throw new Error("the share ended");
+    }
     try {
       return await chrome.debugger.sendCommand({ tabId: owner.tabId }, method, sent);
     } catch (e) {   // story BX9: an act's answer is fixed text, so Chrome's own error (it may quote the page) is not passed on
       throw chromeError === null ? e : new Error(chromeError);
     } finally {
       if (input) gate.closeSoon(owner);
+      if (picture) show.unhide(owner);
     }
   }
 
@@ -805,12 +825,14 @@ export function createBackground(chrome, port, opts = {}) {
     }
     if (!(await answersInTime(s))) throw new Error(DIALOG_AT_SHARE);
     await pageEntry(s);
+    if (show) show.start(s);
   }
 
   async function move(s, tabId) {
     if (tabId === s.tabId) return;
     const from = s.tabId;
     s.tabs.set(from, s.origin);
+    if (show) show.leave();
     try { await chrome.debugger.detach({ tabId: from }); } catch (e) { /* gone */ }
     if (shared !== s) throw new Error(endedText(ended));
     try {
@@ -847,6 +869,7 @@ export function createBackground(chrome, port, opts = {}) {
       try { tab = await chrome.tabs.create({ url: new URL(a.url).href, active: true }); } catch (e) { throw new Error(NOT_OPENED); }
       if (shared !== s) throw new Error(endedText(ended));
       s.tabs.set(tab.id, origin);
+      groups.add(tab.id);
       await loaded(tab.id);
       if (shared !== s) throw new Error(endedText(ended));
       await move(s, tab.id);
@@ -861,6 +884,7 @@ export function createBackground(chrome, port, opts = {}) {
     if (s.tabs.size === 1) throw new Error(LAST_TAB);
     if (a.tab === s.tabId) await move(s, [...s.tabs.keys()].find((id) => id !== a.tab));
     s.tabs.delete(a.tab);
+    if (groups.able) await groups.drop([a.tab]);
     try { await chrome.tabs.remove(a.tab); } catch (e) { /* already closed */ }
     return { tab: a.tab };
   }
@@ -1061,6 +1085,9 @@ export function createBackground(chrome, port, opts = {}) {
       endMove(s);
       if (s.landed) s.landed.resolve();
       else if (typeof frame.unreachableUrl === "string" && s.ready) stoppedByGate(s, frame.unreachableUrl);
+      if (show) show.moved(s);
+    } else if (method === "Page.domContentEventFired") {
+      if (show) show.loaded(s);
     } else if (method === "Page.frameRequestedNavigation" || method === "Page.frameStartedNavigating") {
       if (s.mainFrame !== null && p.frameId === s.mainFrame && !s.move) { s.move = deferred(); s.begun.resolve(); }
     } else if (method === "Page.frameStoppedLoading") {   // a download, or an answer with no page
@@ -1079,6 +1106,8 @@ export function createBackground(chrome, port, opts = {}) {
   });
   chrome.runtime.onMessage.addListener(onPopup);
   port.onMessage.addListener(onHost);
+  // story BX23: the person let the group have its name
+  if (chrome.permissions && chrome.permissions.onAdded) chrome.permissions.onAdded.addListener(() => { groups.nameAll(); });
   port.onDisconnect.addListener(() => {
     void chrome.runtime.lastError;
     waiting = [];
@@ -1096,5 +1125,5 @@ export function createBackground(chrome, port, opts = {}) {
 if (typeof chrome === "object" && chrome && chrome.runtime && typeof chrome.runtime.connectNative === "function") {
   // stories BX18, BX19: listening for the browser's start is what makes Chrome run this worker then, so it connects
   if (chrome.runtime.onStartup) chrome.runtime.onStartup.addListener(() => {});
-  createBackground(chrome, chrome.runtime.connectNative(HOST), { navigator: globalThis.navigator });
+  createBackground(chrome, chrome.runtime.connectNative(HOST), { navigator: globalThis.navigator, show: true });
 }

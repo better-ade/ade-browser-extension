@@ -2,7 +2,7 @@
 
 ADE Browser is an extension for Chrome and Brave. It lets an ADE agent read and act in a tab you share, in a tab ADE
 Browser opens itself for a folder you always allow (see "Always allow" below) and, in automation mode, in tabs your agent
-opens itself. This policy covers the extension, and says plainly where what it reads can go next. Last changed 2026-12-30.
+opens itself. This policy covers the extension, and says plainly where what it reads can go next. Last changed 2026-12-31.
 
 ## What it reads
 Only a tab you share, only while it is shared, and only on the sites you allowed for that folder, or on any site while you
@@ -29,6 +29,17 @@ The browser's debugger bar ("started debugging this browser") shows the whole ti
 bar, Stop in the popup, closing the tab or locking the screen ends the share. In automation mode, locking the screen does
 not end it.
 
+## What you see
+While a tab is shared, ADE Browser draws on the page a blue border, the label "ADE agent is using this tab", and your
+agent's pointer, which goes where it clicks. Only on sites you allowed. They take no clicks and are not in what your agent
+reads or its screenshots. They go when the share ends; if the browser cuts ADE Browser off first, within about 6 seconds,
+or a little later in a tab you are not looking at. The page can see that they are there, so a site can know that an agent
+is using it. A page could also draw the same, so trust the badge and the browser's bar, not the drawing.
+
+The tabs that ADE Browser or your agent opened are kept in a tab group, and leave it when the share ends. Your own tabs
+and groups are never moved or changed. The group is named ADE only if you allow it: the button for that in the popup
+makes the browser ask you for one more permission, "View and manage your tab groups".
+
 ## Where it goes
 ADE Browser sends what it reads only to the ADE hub on the same computer, over the browser's native messaging. It has
 no other way out.
@@ -42,7 +53,7 @@ Only the list of sites you allowed for each folder, which folders you switched "
 automation mode on for, which folders you always allow, and which of those you stopped, in the browser's local storage on
 your computer. Removing a site in the popup deletes it from the list, switching a setting off deletes it, and removing the
 extension deletes them all. Until the browser closes, it also keeps the number of the tab it opened itself, so that it can
-close it.
+close it, and of the tabs it put in a tab group, so that it can take them out.
 
 ## What it never does
 - It never sends anything to a server of ours. We run no server for it.

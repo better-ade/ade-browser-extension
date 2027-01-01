@@ -23,7 +23,9 @@ const api = {
     onCreated: real.tabs.onCreated, onRemoved: real.tabs.onRemoved, onUpdated: real.tabs.onUpdated,
     query: (q) => real.tabs.query(q), remove: (id) => real.tabs.remove(id), create: (props) => real.tabs.create(props),
     get: async (id) => ({ ...(await real.tabs.get(id)), url: urls.get(id) }),
+    group: (props) => real.tabs.group(props), ungroup: (ids) => real.tabs.ungroup(ids),   // story BX23
   },
+  tabGroups: real.tabGroups,
 };
 const port = { postMessage: (m) => posted.push(m), onMessage: hostMessage, onDisconnect: hostGone };
 
@@ -48,7 +50,7 @@ const commands = {
   raw_click: async (ctx, args) => { await clickWith(ctx.cdp, args.at); return "clicked"; },
   raw_space: async (ctx) => { await spaceWith(ctx.cdp); return "pressed"; },
 };
-const background = createBackground(api, port, { commands, acts: { ...ACT_COMMANDS, raw_click: commands.raw_click, raw_space: commands.raw_space }, navigator: globalThis.navigator });
+const background = createBackground(api, port, { commands, acts: { ...ACT_COMMANDS, raw_click: commands.raw_click, raw_space: commands.raw_space }, navigator: globalThis.navigator, show: true });
 const ask = (msg) => new Promise((resolve) => popup.fns[0](msg, { id: api.runtime.id, url: api.runtime.getURL("popup.html") }, resolve));
 let lastId = 0;
 
@@ -100,6 +102,7 @@ const t = {
     return ask({ type: "trust", hub: HUB, folder: FOLDER, on: true });
   },
   hostGone: () => hostGone.fire(),
+  automation: (on) => ask({ type: "automation", hub: HUB, folder: FOLDER, on }),   // story BX19's switch, for the waiting folder
   at: async (tabId) => {
     const h = await direct(tabId)("Page.getNavigationHistory");
     return { history: h.entries[h.currentIndex].url, frame: (await direct(tabId)("Page.getFrameTree")).frameTree.frame.url };
