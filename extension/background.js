@@ -6,7 +6,8 @@
 // navigation clears the refs too, and refs count on across a worker restart. Story BX9: an act checks where it lands
 // (act.js); once its checks pass, a main-frame navigation refuses its next call, and Chrome's own error on any of its
 // calls answers fixed text. Story BX12: the browser holds the shared tab, and the tabs an act opens, to the folder's list
-// (gate.js); a tab stopped there goes back one page, and the agent is told. The wire contract with the native host is in .ade/context/browser-extension.md.
+// (gate.js); a tab stopped there goes back one page, and the agent is told. Story BX16:
+// a folder the person always allows (trust) gets a tab this worker opens itself, never one of the person's. The wire contract with the native host is in .ade/context/browser-extension.md.
 import { ACT_COMMANDS } from "./act.js";
 import { checkCdp } from "./cdp-policy.js";
 import { createGate } from "./gate.js";
@@ -126,6 +127,22 @@ const NOT_PAGE = "that address is not an http or https page";
 const NOT_OPENED = "the tab could not be opened";
 const NOT_ATTACHED = "the tab could not be attached";
 
+// story BX16: how a share ends when the person stops driving the tab: a trusted folder is held until they press Resume
+const HOLDS = Object.freeze(["person", "browser", "tab closed"]);
+// and when it broke: no tab is opened again for that session until the person acts or is back
+const BROKE = Object.freeze([NOT_ATTACHED, "the allowed sites could not be applied"]);
+const REPLACED = "replaced";   // an own tab still opening, when the person shares one by hand
+// why a tab opened for a folder was not shared, as the popup says it: never Chrome's words nor the page's
+const NOT_READY = "the tab could not be made ready";
+const HAS_DIALOG = "the page shows a dialog";
+const NOT_READ = "the page did not load, or its address could not be read";
+const OFF_LIST = "the page went to a site that is not allowed";
+// an own tab that would not close is tried again this many times, this far apart
+const CLOSE_TRIES = 3;
+const CLOSE_AGAIN_MS = 3000;
+function sameFolder(a, b) { return a.hub === b.hub && a.folder === b.folder; }
+function keyOfEntry(e) { return JSON.stringify([e.hub, e.folder, e.code]); }
+
 export function createBackground(chrome, port, opts = {}) {
   const commands = opts.commands || COMMANDS;
   const acts = opts.acts || ACT_COMMANDS;
@@ -142,6 +159,18 @@ export function createBackground(chrome, port, opts = {}) {
   const pending = new Map();  // command id -> the share it runs in
   const sites = createSites(chrome.storage.local);
   const gate = createGate(chrome, sites, { setTimer, clearTimer });
+  // story BX16. opening: the own tab being opened, { live, again, entry, tabId, taken, why }, or null; live turns false when
+  // it may no longer be shared, again asks for another look once it is done with, taken is the tab the person shared by
+  // hand meanwhile, and why says what failed. skip: the waiting entries not to open for, "failed" (it did not open) or
+  // "broke" (its share did) until the person acts or is back at the computer, "ended" until the host's list drops them too.
+  // ownTabs: the tabs opened here that are not closed yet, closing those being closed. failed: the last folder whose tab
+  // was not shared, { hub, folder, hubName, error }, or null. away: the last idle event said idle or locked
+  let opening = null;
+  const skip = new Map();
+  const ownTabs = new Set();
+  const closing = new Set();
+  let failed = null;
+  let away = false;
 
   function post(msg) { try { port.postMessage(msg); } catch (e) { /* the host is gone */ } }
   function badge(value) {
@@ -158,10 +187,15 @@ export function createBackground(chrome, port, opts = {}) {
   // is off what the folder allows
   async function view() {
     const v = state();
+    // story BX16: the tab being opened, so the popup can stop it, and why the last one was not shared
+    v.opening = !v.shared && opening && opening.live && opening.entry
+      ? { folder: opening.entry.folder, hub: opening.entry.hub, hubName: opening.entry.hubName } : null;
+    v.failed = failed && { ...failed };
     const of = async (e) => ({ sites: await sites.list(e.hub, e.folder), anySite: await sites.anySite(e.hub, e.folder),
-      automation: await sites.automation(e.hub, e.folder) });
+      automation: await sites.automation(e.hub, e.folder), ...(await sites.trust(e.hub, e.folder)) });
     v.waiting = await Promise.all(v.waiting.map(async (e) => ({ ...e, ...(await of(e)) })));
     v.automating = await sites.automating();   // so the popup can switch one off with no session waiting
+    v.trusting = await sites.trusting();
     if (v.shared) {
       Object.assign(v.shared, await of(v.shared));
       v.shared.paused = !(await sites.allowed(v.shared.hub, v.shared.folder, v.shared.origin));
@@ -169,13 +203,25 @@ export function createBackground(chrome, port, opts = {}) {
     return v;
   }
 
-  // one tab at a time, only with the code the host listed for that folder, and only on a site on that folder's list
-  async function share(tabId, hub, folder, code) {
+  // one tab at a time, only with the code the host listed for that folder, and only on a site on that folder's list.
+  // Story BX16: `own` is the `opening` whose tab this worker has just opened (openOwn alone passes it); its address is
+  // read once it is attached, before anything is shared. A share by hand takes the place of one still opening
+  async function share(tabId, hub, folder, code, own = null) {
     if (!Number.isInteger(tabId) || tabId < 0) return { ok: false, error: "no tab to share" };
-    if (shared) return { ok: false, error: "a tab is already shared with " + shared.folder };
+    if (shared && (own !== null || shared.own === null || shared.ready)) return { ok: false, error: "a tab is already shared with " + shared.folder };
     const entry = waiting.find((e) => e.folder === folder && e.hub === hub);
     if (!entry || typeof code !== "string" || entry.code !== code) {
       return { ok: false, error: "that code is not the one the agent's session gave" };
+    }
+    let before = null;   // the own tab's share this one takes the place of, when it is of the same tab
+    let replaced = null;
+    if (own === null) {
+      // the tab is the person's from here on, also one that was opened here: it is never closed by the extension
+      if (opening) opening.taken = tabId;
+      if (ownTabs.delete(tabId)) keepOwnTabs().catch(() => {});
+      cancelOpening();
+      if (shared && shared.tabId === tabId) before = shared;
+      if (shared) replaced = stop(REPLACED);   // nothing is shared from this call on
     }
     // gen counts the main frame's navigations, and mainFrame is its id from the last frame tree read; dialog is true while
     // the page shows one, and opened resolves when it does. Story BX12: move is a main-frame load that has begun (begun
@@ -186,22 +232,31 @@ export function createBackground(chrome, port, opts = {}) {
       move: null, begun: deferred(), landed: null, back: null, backAt: null, left: false,
       // story BX19: the folder's automation mode, and the tabs that are the agent's (id -> last known site)
       auto: false, tabs: new Map([[tabId, null]]),
+      own: own === null ? null : tabId,   // story BX16: the tab opened here, closed when the share ends
+      joined: null,   // the attach, once it is asked for (join)
       // the only attach: used for the shared tab here, and for the agent's own tabs by hold()
       door: (id) => chrome.debugger.attach({ tabId: id }, "1.3") };
     shared = mine;
-    let origin = null;
-    try {
-      const tab = await chrome.tabs.get(tabId);   // activeTab, granted by the click, gives the url this once
-      origin = originOf(tab && tab.url);
-    } catch (e) { origin = null; }
-    let listed = false;
-    try { listed = origin !== null && await sites.allowed(hub, folder, origin); } catch (e) { listed = false; }
-    if (!listed && shared === mine) {
-      shared = null;
-      return { ok: false, error: notAllowed(origin) };
+    if (own === null) {
+      let origin = null;
+      try {
+        const tab = await chrome.tabs.get(tabId);   // activeTab, granted by the click, gives the url this once
+        origin = originOf(tab && tab.url);
+      } catch (e) { origin = null; }
+      let listed = false;
+      try { listed = origin !== null && await sites.allowed(hub, folder, origin); } catch (e) { listed = false; }
+      if (!listed && shared === mine) {
+        shared = null;
+        return { ok: false, error: notAllowed(origin) };
+      }
+      mine.origin = origin;
     }
-    mine.origin = origin;
     try { mine.auto = await sites.automation(hub, folder); } catch (e) { mine.auto = false; }
+    // story BX16: opened while the person is away, so only with automation mode on
+    if (own !== null && away && !mine.auto && shared === mine) {
+      shared = null;
+      return { ok: false, error: endedText("idle") };
+    }
     // story BX6a: the last ref number a worker before this one handed out; a share that can't read it is not made, since
     // its refs could be ones an agent kept from before the restart
     try {
@@ -214,16 +269,19 @@ export function createBackground(chrome, port, opts = {}) {
       return { ok: false, error: "the tab was not shared: the refs could not be read" };
     }
     try {
+      if (before) {   // story BX16: one session at a time on a tab: the other's is over first
+        await replaced;
+        try { await before.joined; } catch (e) { /* it was not attached */ }
+      }
       if (shared !== mine) throw new Error(endedText(ended));
-      await mine.door(tabId);
+      mine.joined = join(mine);
+      await mine.joined;
     } catch (e) {
+      if (own !== null) own.why = NOT_ATTACHED;
       if (shared === mine) shared = null;
       return { ok: false, error: "the tab was not shared: " + String((e && e.message) || e) };
     }
-    if (shared !== mine) {   // the share ended while Chrome was connecting
-      try { Promise.resolve(chrome.debugger.detach({ tabId })).catch(() => {}); } catch (e) { /* gone */ }
-      return { ok: false, error: endedText(ended) };
-    }
+    if (shared !== mine) return { ok: false, error: endedText(ended) };   // join or Stop has detached it
     // story BX6: the Page domain's events (navigations, dialogs), through the one door; a tab that won't give them is
     // not shared, since its refs could not go stale and its dialogs could not be seen. Story BX6a: then the page's main
     // thread must answer; a tab whose page doesn't within 2 s is not shared (a dialog is open)
@@ -231,9 +289,10 @@ export function createBackground(chrome, port, opts = {}) {
     try {
       answered = await answersInTime(mine);
     } catch (e) {
+      if (shared !== mine) return { ok: false, error: endedText(ended) };   // Stop has detached it; it may be shared anew
       try { Promise.resolve(chrome.debugger.detach({ tabId })).catch(() => {}); } catch (e2) { /* gone */ }
-      if (shared !== mine) return { ok: false, error: endedText(ended) };
       shared = null;
+      if (own !== null) own.why = NOT_READY;
       await gate.clear(mine);
       return { ok: false, error: "the tab was not shared: " + String((e && e.message) || e) };
     }
@@ -241,16 +300,38 @@ export function createBackground(chrome, port, opts = {}) {
     if (!answered) {
       try { Promise.resolve(chrome.debugger.detach({ tabId })).catch(() => {}); } catch (e) { /* gone */ }
       shared = null;
+      if (own !== null) own.why = HAS_DIALOG;
       await gate.clear(mine);
       return { ok: false, error: DIALOG_AT_SHARE };
+    }
+    if (own !== null) {
+      let on = false;
+      try { on = await Promise.race([onList(mine), mine.opened.promise.then(() => false)]); } catch (e) { on = false; }
+      if (mine.dialog) on = false;   // the page would not answer the agent either
+      if (shared !== mine) return { ok: false, error: endedText(ended) };
+      if (!on || !own.live) {   // nothing is awaited from here to the post
+        try { Promise.resolve(chrome.debugger.detach({ tabId })).catch(() => {}); } catch (e) { /* gone */ }
+        shared = null;
+        own.why = mine.dialog ? HAS_DIALOG : mine.origin === null ? NOT_READ : OFF_LIST;
+        await gate.clear(mine);
+        return { ok: false, error: on ? "the share ended" : notAllowed(mine.origin) };
+      }
     }
     mine.ready = true;
     ended = null;
     badge("ADE");
-    post({ type: "shared", folder, hub, origin, code });
+    post({ type: "shared", folder, hub, origin: mine.origin, code });
+    if (own === null) sites.resume(hub, folder).catch(() => {});   // story BX16: sharing by hand ends the hold
     // the tab may have moved while Chrome connected: read where it is now, so the popup says "Paused" if it must
     try { await pageEntry(mine); } catch (e) { /* the guard reads it again before any command */ }
     return { ok: true };
+  }
+
+  // the attach; when the share ended while Chrome was connecting, detached again before anyone is told
+  async function join(s) {
+    await s.door(s.tabId);
+    if (shared === s) return;
+    try { await chrome.debugger.detach({ tabId: s.tabId }); } catch (e) { /* gone */ }
   }
 
   // story BX6a: Page.enable, then one read that needs the page's main thread, the accessibility tree's root (read-only,
@@ -267,9 +348,112 @@ export function createBackground(chrome, port, opts = {}) {
         // Chrome bypasses service workers only while Network is on; its events are dropped by onEvent, unread
         await cdp("Network.enable", { maxTotalBufferSize: 0, maxResourceBufferSize: 0, maxPostDataSize: 0 }, owner);
         await cdp("Network.setBypassServiceWorker", { bypass: true }, owner);
+        // story BX16: Chrome holds each mouse event 5 s in a tab that is not in front, and may never hand it to the page;
+        // with this the page counts as seen and focused, until the detach
+        await cdp("Emulation.setFocusEmulationEnabled", { enabled: true }, owner);
         await cdp("Accessibility.getFullAXTree", { depth: 1 }, owner);
       })().then(() => { clearTimer(timer); resolve(true); }, (e) => { clearTimer(timer); reject(e); });
     });
+  }
+
+  // story BX16: whether an own tab, just attached, is on the folder's list: its history entry and its main frame
+  async function onList(owner) {
+    const page = await pageEntry(owner);
+    const frame = await frameOrigin(owner);
+    return page.origin !== null && frame !== null && await sites.allowed(owner.hub, owner.folder, frame)
+      && sites.allowed(owner.hub, owner.folder, page.origin);
+  }
+
+  // story BX16: the tab being opened is not to be shared (with `entry`, only when it is that folder's, or none is picked yet)
+  function cancelOpening(entry = null) {
+    if (opening && (entry === null || opening.entry === null || sameFolder(opening.entry, entry))) opening.live = false;
+  }
+
+  // the ids are kept so that the worker after this one can close what is left; a tab that would not close stays among them
+  function keepOwnTabs() { return chrome.storage.session.set({ ownTabs: [...ownTabs] }); }
+  // and is tried again a few times, unless it is gone or the person's by then
+  async function closeOwn(tabId, tries = CLOSE_TRIES) {
+    if (!ownTabs.has(tabId) || closing.has(tabId)) return;
+    closing.add(tabId);
+    let gone = true;
+    try {
+      await chrome.tabs.remove(tabId);
+    } catch (e) {
+      try { await chrome.tabs.get(tabId); gone = false; } catch (e2) { /* no such tab */ }
+    }
+    closing.delete(tabId);
+    if (gone) ownTabs.delete(tabId);
+    else if (tries > 0) setTimer(() => closeOwn(tabId, tries - 1), CLOSE_AGAIN_MS);
+    try { await keepOwnTabs(); } catch (e) { /* closed all the same */ }
+  }
+  async function closeLeftOver() {
+    try {
+      const { ownTabs: left } = await chrome.storage.session.get("ownTabs");
+      if (!Array.isArray(left) || !left.length) return;
+      const ids = left.filter(Number.isInteger);
+      for (const id of ids) ownTabs.add(id);
+      await Promise.all(ids.map((id) => closeOwn(id)));
+    } catch (e) { /* nothing kept, or no storage */ }
+  }
+
+  function inUse() {
+    return new Promise((resolve) => {
+      if (away) { resolve(false); return; }
+      try { chrome.idle.queryState(IDLE_SECONDS, (s) => resolve(s === "active" && !away)); } catch (e) { resolve(false); }
+    });
+  }
+
+  // story BX16: looks for a trusted folder that waits, and opens its tab; called whenever that may have changed
+  function openNext() {
+    if (opening) { opening.again = true; return; }
+    if (shared || !waiting.length) return;
+    const t = opening = { live: true, again: false, entry: null, auto: false, tabId: null, taken: null, why: NOT_OPENED };
+    openOwn(t).catch(() => false).then((done) => {
+      if (!done && t.live && t.entry) {
+        const { hub, folder, hubName } = t.entry;
+        skip.set(keyOfEntry(t.entry), "failed");
+        failed = { hub, folder, hubName, error: t.why };
+      }
+      if (done && failed && sameFolder(failed, t.entry)) failed = null;
+      // another trusted folder may wait: this one is skipped now, or what cancelled it says why it is not picked again
+      if (!done && (t.entry !== null || !t.live)) t.again = true;
+      t.live = false;
+      if (!done && t.tabId !== null) closeOwn(t.tabId);
+      opening = null;
+      if (t.again) openNext();
+    });
+  }
+
+  // the first waiting folder that is trusted, not held and has a site on its list: { entry, site, auto } or null; while
+  // the person is away (here is false), only one with automation mode on
+  async function pick(here) {
+    for (const entry of waiting) {
+      if (skip.has(keyOfEntry(entry))) continue;
+      const { trusted, held } = await sites.trust(entry.hub, entry.folder);
+      const [site] = trusted && !held ? await sites.list(entry.hub, entry.folder) : [];
+      if (!site) continue;
+      const auto = await sites.automation(entry.hub, entry.folder);
+      if (here || auto) return { entry, site, auto };
+    }
+    return null;
+  }
+
+  // true once the tab is shared
+  async function openOwn(t) {
+    await leftOver;
+    const found = await pick(await inUse());
+    if (!found || !t.live || shared || (away && !found.auto)) return false;
+    if (!waiting.some((e) => keyOfEntry(e) === keyOfEntry(found.entry))) return false;
+    t.entry = found.entry;
+    t.auto = found.auto;
+    const { hub, folder, code } = found.entry;
+    const { id } = await chrome.tabs.create({ url: found.site, active: false });
+    if (t.taken === id) return false;   // the person shared it before Chrome said which tab it is
+    t.tabId = id;
+    ownTabs.add(t.tabId);
+    await keepOwnTabs();
+    await loaded(t.tabId, t);
+    return t.live && (await share(t.tabId, hub, folder, code, t)).ok;
   }
 
   // detach first, then clear the gate's rules, then answer what is pending, then tell the host
@@ -277,7 +461,11 @@ export function createBackground(chrome, port, opts = {}) {
     const s = shared;
     if (!s) return false;
     shared = null;
-    ended = reason;
+    if (reason !== REPLACED) ended = reason;
+    // story BX16: the tab it was opening is not shared; and the folder is held at once, ahead of storage
+    if (s.own !== null) cancelOpening(s);
+    if (HOLDS.includes(reason) && !how.keep) sites.hold(s.hub, s.folder).catch(() => {});
+    if (BROKE.includes(reason)) skip.set(keyOfEntry(s), "broke");
     let off = Promise.resolve();
     if (!how.detached) {
       try { off = Promise.resolve(chrome.debugger.detach({ tabId: s.tabId })).catch(() => {}); } catch (e) { /* gone */ }
@@ -286,13 +474,15 @@ export function createBackground(chrome, port, opts = {}) {
     // story BX19: the person's Stop, or the debugging bar's Cancel, switches automation mode off too
     // whether or not the share had read the switch yet (it may still be starting)
     // Not waited for: it reads as off from this call on, and the write may queue behind a read that is still in flight
-    if (reason === "person" || reason === "browser") sites.setAutomation(s.hub, s.folder, false).catch(() => {});
+    if ((reason === "person" || reason === "browser") && !how.keep) sites.setAutomation(s.hub, s.folder, false).catch(() => {});
     await off;
+    if (s.own !== null) closeOwn(s.own);   // not waited for: a page may ask before it closes
     await gate.clear(s);
     for (const [id, owner] of pending) {
       if (owner === s) { pending.delete(id); post({ id, ok: false, error: endedText(reason) }); }
     }
     if (s.ready) post({ type: "stopped", folder: s.folder, hub: s.hub, reason });
+    openNext();   // story BX16: another trusted folder may wait
     return true;
   }
 
@@ -635,9 +825,9 @@ export function createBackground(chrome, port, opts = {}) {
     try { await chrome.tabs.update(tabId, { active: true }); } catch (e) { /* it is attached either way */ }
   }
 
-  // a new tab gets up to 10 s to load before it is attached
-  async function loaded(tabId) {
-    for (let i = 0; i < 100; i++) {
+  // a new tab gets up to 10 s to load before it is attached; an own tab (story BX16) only while it may still be shared
+  async function loaded(tabId, own = null) {
+    for (let i = 0; i < 100 && (own === null || own.live); i++) {
       let tab = null;
       try { tab = await chrome.tabs.get(tabId); } catch (e) { return; }
       if (!tab || tab.status !== "loading") return;
@@ -713,8 +903,21 @@ export function createBackground(chrome, port, opts = {}) {
 
   function onHost(msg) {
     if (!msg || typeof msg !== "object") return;
-    if (msg.type === "waiting") { waiting = cleanEntries(msg.entries); return; }
+    if (msg.type === "waiting") {
+      waiting = cleanEntries(msg.entries);
+      const listed = new Set(waiting.map(keyOfEntry));
+      for (const [key, why] of skip) if (why === "ended" && !listed.has(key)) skip.delete(key);
+      if (opening && opening.entry && !listed.has(keyOfEntry(opening.entry))) opening.live = false;
+      openNext();
+      return;
+    }
     if (msg.type === "closed") {
+      // story BX16: the list still names it until the host sends the next one, or for good when it turned the share down
+      for (const e of waiting) {
+        if (e.folder !== msg.folder || (msg.hub !== undefined && e.hub !== msg.hub)) continue;
+        skip.set(keyOfEntry(e), "ended");
+        cancelOpening(e);
+      }
       if (shared && msg.folder === shared.folder && (msg.hub === undefined || msg.hub === shared.hub)) stop("the agent's session ended");
       return;
     }
@@ -727,6 +930,34 @@ export function createBackground(chrome, port, opts = {}) {
     if (!shared || shared.hub !== hub || shared.folder !== folder) return;
     if (on) shared.auto = true;
     else await stop("person");
+  }
+
+  // story BX16: "always allow", switched on or off by the person; off, a tab opened for the folder closes, and one shared
+  // by hand stays
+  async function setTrust(hub, folder, on) {
+    const saved = sites.setTrust(hub, folder, on);
+    if (on === false) {
+      cancelOpening({ hub, folder });
+      if (shared && shared.own !== null && sameFolder(shared, { hub, folder })) await stop("person", { keep: true });
+    }
+    await saved;
+  }
+
+  // the popup's Stop, also for a tab still opening (story BX16). named: the folder the pressed button was drawn for; its
+  // opening or share may have ended since, and it is held all the same
+  async function stopByPerson(named) {
+    const t = opening;
+    if (t && !t.entry) t.live = false;   // it may be picking the folder being stopped; it picks again, and sees the hold
+    const current = shared || (t && t.live && t.entry) || null;
+    if (typeof named.hub === "string" && typeof named.folder === "string" && !(current && sameFolder(current, named))) {
+      sites.setAutomation(named.hub, named.folder, false).catch(() => {});
+      sites.hold(named.hub, named.folder).catch(() => {});
+    }
+    if (shared || !t || !t.live || !t.entry) return stop("person");
+    t.live = false;
+    sites.setAutomation(t.entry.hub, t.entry.folder, false).catch(() => {});   // off from this call on, as in stop
+    await sites.hold(t.entry.hub, t.entry.folder);
+    return true;
   }
 
   // story BX2: the person allows a site for a folder an agent session is waiting on, or the shared one. Story BX17: so
@@ -751,28 +982,59 @@ export function createBackground(chrome, port, opts = {}) {
   function onPopup(msg, sender, sendResponse) {
     if (!fromPopup(sender) || !msg || typeof msg !== "object") return false;
     let work;
+    if (msg.type !== "state") {   // story BX16: the person acted: what broke before may be tried again, not what this breaks
+      failed = null;
+      for (const [key, why] of skip) if (why === "broke") skip.delete(key);
+    }
     if (msg.type === "state") work = view();
     else if (msg.type === "share") work = share(msg.tabId, msg.hub, msg.folder, msg.code);
-    else if (msg.type === "stop") work = stop("person").then((was) => ({ ok: true, stopped: was }));
+    else if (msg.type === "stop") work = stopByPerson({ hub: msg.hub, folder: msg.folder }).then((was) => ({ ok: true, stopped: was }));
     else if (msg.type === "allow") work = allow(msg);
     else if (msg.type === "any_site") work = allow(msg, () => sites.setAnySite(msg.hub, msg.folder, msg.on));
     else if (msg.type === "automation") {   // switching off needs no waiting session
       work = msg.on === false ? setAutomation(msg.hub, msg.folder, false).then(followList).then(() => ({ ok: true }))
         : allow(msg, () => setAutomation(msg.hub, msg.folder, msg.on));
     }
+    else if (msg.type === "trust") {   // story BX16: so too
+      work = msg.on === false ? setTrust(msg.hub, msg.folder, false).then(() => ({ ok: true }))
+        : allow(msg, () => setTrust(msg.hub, msg.folder, msg.on));
+    }
+    else if (msg.type === "resume") work = sites.resume(msg.hub, msg.folder).then(() => ({ ok: true }));
     else if (msg.type === "remove") work = sites.remove(msg.hub, msg.folder, msg.origin).then(followList).then(() => ({ ok: true }));
     else return false;
     work.then(sendResponse, (e) => sendResponse({ ok: false, error: String((e && e.message) || e) }));
+    if (msg.type !== "state") {   // story BX16: the person acted, so a tab that failed may be tried again
+      const again = () => {
+        for (const [key, why] of skip) if (why !== "broke") skip.delete(key);
+        openNext();
+      };
+      work.then(again, again);
+    }
     return true;
   }
 
   function endMove(s) { if (s.move) { s.move.resolve(); s.move = null; } }
 
   chrome.idle.setDetectionInterval(IDLE_SECONDS);
-  chrome.idle.onStateChanged.addListener((s) => { if ((s === "idle" || s === "locked") && !(shared && shared.auto)) stop("idle"); });
+  chrome.idle.onStateChanged.addListener((s) => {
+    away = s === "idle" || s === "locked";
+    if (away) {
+      if (opening && !opening.auto) cancelOpening();
+      if (!(shared && shared.auto)) stop("idle");
+    } else {   // story BX16: the person is back
+      skip.clear();
+      openNext();
+    }
+  });
   chrome.tabs.onRemoved.addListener((tabId) => {
+    if (ownTabs.delete(tabId)) keepOwnTabs().catch(() => {});
+    if (opening && opening.live && opening.tabId === tabId) {   // story BX16: the person closed it as it opened
+      opening.live = false;
+      sites.hold(opening.entry.hub, opening.entry.folder).catch(() => {});
+    }
     if (!shared) return;
-    if (shared.tabId === tabId) stop("tab closed");
+    // story BX16: so too for the tab opened here while the agent is in another. One the agent closes has left s.tabs before
+    if (shared.tabId === tabId || (shared.own === tabId && shared.tabs.has(tabId))) stop("tab closed");
     else shared.tabs.delete(tabId);
   });
   // story BX2: the shared tab moved by itself (a redirect, a link): read where it is, so the popup can say "Paused"
@@ -820,9 +1082,11 @@ export function createBackground(chrome, port, opts = {}) {
   port.onDisconnect.addListener(() => {
     void chrome.runtime.lastError;
     waiting = [];
+    cancelOpening();
     stop("the agent's session ended");
   });
   badge("");
+  const leftOver = closeLeftOver();   // story BX16: the own tab a worker before this one left; none opens before it is closed
   gate.clear();   // what a worker before this one left; a share made meanwhile writes its rules after it
   post({ type: "hello", browser: browserOf(opts.navigator) });
   return { share, stop, dispatch, state };

@@ -63,6 +63,8 @@ export const EXAMPLE_ALLOWED = Object.freeze({
 // Network.enable and Network.setBypassServiceWorker are answered at once, logged with "share" and kept in w.bypasses (w.bypassError fails
 // them). w.tabs are the ids of the open tabs; tabs.remove is logged and takes one out (w.removeError fails it), and
 // w.openTab({ id, openerTabId }) opens one, as Chrome says so (tabs.onCreated).
+// Story BX16: idle.queryState answers w.idleState ("active" until the test sets another; w.goes(state) sets it and says so,
+// as Chrome does), and storage.session.remove is logged as "session.remove".
 export function world({ attachError = null, detachError = null, send = null, sites = EXAMPLE_ALLOWED, page = "https://example.test/page",
   session = new Map(), rules = [] } = {}) {
   const log = [];
@@ -73,8 +75,8 @@ export function world({ attachError = null, detachError = null, send = null, sit
   const w = { log, ev, inflight, store, badge: undefined, holdHistory: false, noTabUrls: false, entryId: 10, frame: undefined,
     earlier: "about:blank", later: "https://forward.test/", holdStorage: false, heldStorage: [], enableError: null, atFirst: false,
     frameId: "MAIN", dialogAtShare: false, probeError: null, holdEnable: false, heldEnable: null, probes: [], session, sessionGetError: null, sessionSetError: null,
-    rules: new Map(rules.map((x) => [x.id, x])), rulesError: null, holdRules: false, heldRules: null, bypasses: [], bypassError: null,
-    tabs: [7], removeError: null };
+    rules: new Map(rules.map((x) => [x.id, x])), rulesError: null, holdRules: false, heldRules: null, bypasses: [], bypassError: null, focuses: [], focusError: null,
+    tabs: [7], removeError: null, idleState: "active" };
   let enables = 0;   // the attaches whose share's Page.enable has been answered
   let probed = 0;    // the attaches whose share's main-thread check has been made (story BX6a)
   let current = page;
@@ -99,6 +101,11 @@ export function world({ attachError = null, detachError = null, send = null, sit
           w.probes.push(copy(params));
           if (w.dialogAtShare) return new Promise(() => {});
           return w.probeError ? Promise.reject(new Error(w.probeError)) : Promise.resolve({ nodes: [] });
+        }
+        if (method === "Emulation.setFocusEmulationEnabled") {
+          log.push(["sendCommand", target.tabId, method, "share"]);
+          w.focuses.push(copy(params));
+          return w.focusError ? Promise.reject(new Error(w.focusError)) : Promise.resolve({});
         }
         if (method === "Network.enable" || method === "Network.setBypassServiceWorker") {
           log.push(["sendCommand", target.tabId, method, "share"]);
@@ -131,7 +138,8 @@ export function world({ attachError = null, detachError = null, send = null, sit
       onEvent: ev.cdpEvent,
     },
     action: { setBadgeText: async ({ text }) => { log.push(["badge", text]); w.badge = text; } },
-    idle: { setDetectionInterval: (s) => { log.push(["idleInterval", s]); }, onStateChanged: ev.idle },
+    idle: { setDetectionInterval: (s) => { log.push(["idleInterval", s]); }, onStateChanged: ev.idle,
+      queryState: (seconds, answer) => { log.push(["idle.queryState", seconds]); setImmediate(() => answer(w.idleState)); } },
     tabs: {
       create: async (props) => { log.push(["tabs.create", copy(props)]); const id = Math.max(7, ...w.tabs) + 1; w.tabs.push(id); return { id }; },
       update: async (tabId, props) => { log.push(["tabs.update", tabId, copy(props)]); return { id: tabId }; },
@@ -187,6 +195,7 @@ export function world({ attachError = null, detachError = null, send = null, sit
           if (w.sessionSetError) throw new Error(w.sessionSetError);
           for (const [k, v] of Object.entries(items)) w.session.set(k, copy(v));
         },
+        remove: async (key) => { log.push(["session.remove", key]); for (const k of [].concat(key)) w.session.delete(k); },
       },
     },
   };
@@ -210,6 +219,7 @@ export function world({ attachError = null, detachError = null, send = null, sit
   // the CDP calls a command made itself, leaving out the guard's reads of the history and the main frame (story BX2)
   w.commandCalls = () => w.calls("sendCommand").filter((c) => c[2] !== "Page.getNavigationHistory" && c[2] !== "Page.getFrameTree" && c[3] !== "share");
   w.cdpEvent = (method, params, tabId = 7) => ev.cdpEvent.fire({ tabId }, method, params);
+  w.goes = (state) => { w.idleState = state; ev.idle.fire(state); };
   w.openTab = (tab) => { w.tabs.push(tab.id); return ev.created.fire(tab); };
   // the shared tab lands on url, and Chrome says so the way it does without the tabs permission: a status, no url
   w.navigate = (url, tabId = 7) => { w.page = url; ev.updated.fire(tabId, { status: "loading" }, { id: tabId }); ev.updated.fire(tabId, { status: "complete" }, { id: tabId }); };

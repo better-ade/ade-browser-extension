@@ -6,6 +6,10 @@
 // Story BX19: the folder's "automation mode" switch, under "|auto|<hub id>|<folder>", read the same way; while on, any
 // http or https origin is allowed too. Switched off, it reads as off even when storage could not remove it.
 
+// Story BX16: "always allow" (trust), under "|trust|<hub id>|<folder>", and the hold that Stop puts on a trusted folder,
+// under "|hold|<hub id>|<folder>"; both are on only while they hold true. Trust allows no site. Switched off, or held, a
+// folder reads so from that call on, even when storage could not take it.
+
 // the origin of an http or https address, or null for anything else (chrome:, file:, data:, javascript:, about: ...)
 export function originOf(url) {
   if (typeof url !== "string") return null;
@@ -29,6 +33,8 @@ function isOrigin(o) { return typeof o === "string" && !o.includes("*") && origi
 export function createSites(storage) {
   let queue = Promise.resolve();
   const stopped = new Set();   // automation keys switched off here, until storage has taken it
+  const distrusted = new Set();   // story BX16: trust switched off here, until storage has taken it
+  const holding = new Set();      // and folders held here, until then
   // reads and writes run one after another, so two changes at once both land
   function inTurn(fn) {
     const run = queue.then(fn);
@@ -85,6 +91,63 @@ export function createSites(storage) {
         .map((k) => ({ hub: k.slice(0, k.indexOf("|")), folder: k.slice(k.indexOf("|") + 1) }));
     });
   }
+  // story BX16: one read for both, so a change can't land between them
+  const trustFlag = (key) => "|trust|" + key;
+  const holdFlag = (key) => "|hold|" + key;
+  const trustIn = (got, key) => ({ trusted: !distrusted.has(key) && own(got, trustFlag(key)) === true,
+    held: holding.has(key) || own(got, holdFlag(key)) === true });
+  function trust(hub, folder) {
+    const key = keyOf(hub, folder);
+    if (key === null) return Promise.resolve({ trusted: false, held: false });
+    return inTurn(async () => trustIn(await storage.get([trustFlag(key), holdFlag(key)]), key));
+  }
+  // either way the hold ends
+  function setTrust(hub, folder, on) {
+    const key = keyOf(hub, folder);
+    if (key === null) return Promise.reject(new Error("no list for that folder"));
+    if (typeof on !== "boolean") return Promise.reject(new Error("always allow is switched on or off"));
+    if (!on) distrusted.add(key);   // at once, ahead of the queue's writes
+    return inTurn(async () => {
+      if (on) {
+        await storage.set({ [trustFlag(key)]: true, [holdFlag(key)]: false });
+      } else {
+        try { await storage.remove([trustFlag(key), holdFlag(key)]); }
+        catch (e) { await storage.set({ [trustFlag(key)]: false, [holdFlag(key)]: false }); }
+      }
+      distrusted.delete(key);
+      holding.delete(key);
+    });
+  }
+  // held from this call on; kept only for a trusted folder
+  function hold(hub, folder) {
+    const key = keyOf(hub, folder);
+    if (key === null) return Promise.resolve();
+    holding.add(key);
+    return inTurn(async () => {
+      const got = await storage.get(trustFlag(key));
+      if (trustIn(got, key).trusted) await storage.set({ [holdFlag(key)]: true });
+      holding.delete(key);
+    });
+  }
+  function resume(hub, folder) {
+    const key = keyOf(hub, folder);
+    if (key === null) return Promise.reject(new Error("no list for that folder"));
+    return inTurn(async () => {
+      if (own(await storage.get(holdFlag(key)), holdFlag(key)) !== null) {
+        try { await storage.remove(holdFlag(key)); } catch (e) { await storage.set({ [holdFlag(key)]: false }); }
+      }
+      holding.delete(key);
+    });
+  }
+  // every trusted folder, whether or not a session is waiting for it
+  function trusting() {
+    return inTurn(async () => {
+      const got = await storage.get(null);
+      return Object.keys(got || {}).filter((k) => k.startsWith("|trust|")).map((k) => k.slice("|trust|".length))
+        .filter((k) => k.includes("|") && trustIn(got, k).trusted)
+        .map((k) => ({ hub: k.slice(0, k.indexOf("|")), folder: k.slice(k.indexOf("|") + 1), held: trustIn(got, k).held }));
+    });
+  }
   // any http or https site, by either switch: the gate then has no rules
   async function open(hub, folder) {
     return (await anySite(hub, folder)) || automation(hub, folder);
@@ -119,5 +182,6 @@ export function createSites(storage) {
       else await storage.set({ [key]: left });
     });
   }
-  return Object.freeze({ list, allowed, add, remove, anySite, setAnySite, automation, setAutomation, automating, open });
+  return Object.freeze({ list, allowed, add, remove, anySite, setAnySite, automation, setAutomation, automating, open,
+    trust, setTrust, hold, resume, trusting });
 }

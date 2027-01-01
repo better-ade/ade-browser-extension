@@ -533,7 +533,7 @@ test("navigation_clears_refs", async (t) => {
       "Page.navigatedWithinDocument"]) {
       assert.throws(() => checkCdp(m, {}), /^Error: not allowed/, m);
     }
-    assert.equal(ALLOWED.length, 18, "the sent list is BX2's, story BX9's DOM.describeNode and story BX12's two Network calls");
+    assert.equal(ALLOWED.length, 19, "the sent list is BX2's, story BX9's DOM.describeNode, story BX12's two Network calls and story BX16's focus");
   });
 });
 

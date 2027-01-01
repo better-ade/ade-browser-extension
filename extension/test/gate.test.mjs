@@ -98,9 +98,10 @@ test("gate_before_input", async (t) => {
     assert.ok(names.indexOf("Page.enable") < set && set < names.indexOf("Network.enable"));
     assert.deepEqual(w.bypasses, [["Network.enable", { maxTotalBufferSize: 0, maxResourceBufferSize: 0, maxPostDataSize: 0 }],
       ["Network.setBypassServiceWorker", { bypass: true }]]);
+    assert.deepEqual(w.focuses, [{ enabled: true }]);
   });
   await t.test("no share when the rules or the bypass fail, and no rules are left", async () => {
-    for (const [name, why] of [["rulesError", "the browser could not hold the tab to the allowed sites"], ["bypassError", "no"]]) {
+    for (const [name, why] of [["rulesError", "the browser could not hold the tab to the allowed sites"], ["bypassError", "no"], ["focusError", "no"]]) {
       const { w, b, share } = await setup();
       w[name] = "no";
       assert.deepEqual(await share(), { ok: false, error: "the tab was not shared: " + why });

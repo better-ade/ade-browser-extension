@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- A per-folder "Always allow" switch in the popup, off by default: while on, a waiting agent session of that folder gets a
+  new background tab on the folder's first allowed site, shared with no click. The tab is checked before it is shared and
+  closed when the share ends. Stop, Cancel or closing the tab holds the folder until Resume (story BX16).
 
 ## 0.2.0
 - The icon is the ADE logo (it was a placeholder folder), in the toolbar, the store listing and its pictures.
