@@ -3,6 +3,8 @@
 For the owner: upload today's zip as a draft only, to get the store id; do not Submit it. After BX5, BX6 (reading and
 acting) and the hub's item 5 of story BX11 (the store id) are merged, run bin/pack on main, upload that zip to the
 draft, check the test instructions below against ADE, then Submit.
+That first draft is done. For each later release: bin/pack on main, upload that zip, copy over the texts and pictures
+that changed, check the test instructions again, then Submit.
 
 The text for the store's dashboard (story BX11). Brave installs from the same listing, as "Add to Brave". The summary
 is also the manifest's description, which the store shows from the package.

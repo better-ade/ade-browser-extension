@@ -1,6 +1,11 @@
 # Changelog
 
 ## Unreleased
+
+## 0.3.0
+- While a tab is shared, the page shows a blue border, a label with the ADE logo and the agent's pointer. Tabs the agent or
+  ADE Browser opened are kept in a tab group, named ADE if you allow the new optional permission (story BX23).
+- The agent can click in a tab you are not looking at (story BX16).
 - A per-folder "Always allow" switch in the popup, off by default: while on, a waiting agent session of that folder gets a
   new background tab on the folder's first allowed site, shared with no click. The tab is checked before it is shared and
   closed when the share ends. Stop, Cancel or closing the tab holds the folder until Resume (story BX16).
