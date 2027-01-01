@@ -26,12 +26,13 @@ test("manifest_is_minimal", () => {
   assert.equal(m.permissions.length, 6, "exactly six permissions");
   assert.deepEqual([...m.permissions].sort(), ["activeTab", "debugger", "declarativeNetRequest", "idle", "nativeMessaging", "storage"]);
   for (const k of ["host_permissions", "content_scripts", "externally_connectable", "update_url",
-    "optional_permissions", "optional_host_permissions", "web_accessible_resources", "content_security_policy"]) {
+    "optional_host_permissions", "web_accessible_resources", "content_security_policy"]) {
     assert.ok(!Object.prototype.hasOwnProperty.call(m, k), "the manifest has no " + k);
   }
   // nothing else at the top level: a new key is a reviewed change to this list (story BX11 adds icons and description)
-  const known = ["manifest_version", "name", "version", "description", "key", "permissions", "background", "action", "icons"];
+  const known = ["manifest_version", "name", "version", "description", "key", "permissions", "optional_permissions", "background", "action", "icons"];
   assert.deepEqual(Object.keys(m).filter((k) => !known.includes(k)), []);
+  assert.deepEqual(m.optional_permissions, ["tabGroups"]);   // story BX23: the name of the agent's tab group, if the person allows it
   assert.deepEqual(m.background, { service_worker: "background.js", type: "module" });
   assert.equal(m.action.default_popup, "popup.html");
   // the key: base64 of a public key (SubjectPublicKeyInfo DER), never a private one

@@ -72,7 +72,8 @@ async function serve(hits, pages, cert) {
   return srv;
 }
 
-export async function startChrome() {
+// named: the copy has the tabGroups permission from the start (story BX23: the person's yes in the browser's own question)
+export async function startChrome({ named = false } = {}) {
   const bin = findChrome();
   const dir = mkdtempSync(path.join(tmpdir(), "ade-gate-"));
   const hits = [], pages = {};
@@ -90,6 +91,7 @@ export async function startChrome() {
   for (const f of ["driver.js", "no-host.js"]) cpSync(path.join(HERE, f), path.join(copy, f));
   const manifest = JSON.parse(readFileSync(path.join(copy, "manifest.json"), "utf8"));
   manifest.background.service_worker = "driver.js";
+  if (named) { manifest.permissions.push(...manifest.optional_permissions); delete manifest.optional_permissions; }
   writeFileSync(path.join(copy, "manifest.json"), JSON.stringify(manifest));
 
   const child = spawn(bin, ["--headless=new", "--remote-debugging-pipe", "--enable-unsafe-extension-debugging",

@@ -11,7 +11,8 @@
   body { font: 15px system-ui, sans-serif; background: #e9edf2; color: #1d2733; position: relative; }
   #caption { position: absolute; left: 56px; top: 30px; font-size: 28px; font-weight: 600; }
   .window { position: absolute; left: 56px; top: 92px; width: 1168px; height: 676px; background: #fff;
-    border: 1px solid #c4ccd6; border-radius: 10px; overflow: hidden; }
+    border: 1px solid #c4ccd6; border-radius: 10px; overflow: hidden; display: flex; flex-direction: column; }
+  .bar, .debugbar { flex: none; }
   .bar { height: 52px; background: #f3f5f8; border-bottom: 1px solid #d5dbe2; display: flex; align-items: center;
     padding: 0 16px; gap: 14px; }
   .address { flex: 1; height: 32px; border-radius: 16px; background: #fff; border: 1px solid #d5dbe2; display: flex;
@@ -24,9 +25,9 @@
     padding: 0 18px; gap: 18px; font-size: 14px; }
   .debugbar span { flex: 1; }
   .debugbar b { font-weight: 500; border: 1px solid #c9c0a3; border-radius: 4px; padding: 3px 12px; background: #fff; }
-  #page { display: block; width: 100%; height: 640px; border: 0; }
+  #page { display: block; width: 100%; flex: 1; min-height: 0; border: 0; }
   .popup { position: absolute; right: 30px; top: 132px; background: #fff; border: 1px solid #b9c2cd; border-radius: 8px;
-    box-shadow: 0 8px 28px rgba(20, 30, 45, 0.22); overflow: hidden; transform-origin: top right; transform: scale(1.6); }
+    box-shadow: 0 8px 28px rgba(20, 30, 45, 0.22); overflow: hidden; transform-origin: top right; transform: scale(1.22); }
   .popup.sharing { top: 192px; }
   #popup { display: block; border: 0; width: 330px; height: 1px; }
 </style>
@@ -44,6 +45,7 @@
 <div class="popup" id="popupbox"><iframe id="popup" title="ADE Browser popup"></iframe></div>
 <script type="module">
   import { popupModel, render } from "/extension/popup.js";
+  import { FIXED_FUNCTIONS } from "/extension/cdp-policy.js";
 
   const HUB = "a1b2c3d4e5f6";
   const FOLDER = "projects/docs";
@@ -54,8 +56,8 @@
       state: { shared: null, waiting: [{ folder: FOLDER, hub: HUB, hubName: "laptop", code: "K7Q2", sites: ["https://example.test"] }] },
     },
     shared: {
-      caption: "The agent works only in the tab you shared. Stop ends the share at once.",
-      address: "https://example.test/tasks", page: "site.html", sharing: true, tab: "https://example.test",
+      caption: "See where your agent works. Stop ends the share at once.",
+      address: "https://example.test/tasks", page: "site.html", sharing: true, pointer: [108, 120], tab: "https://example.test",
       state: { shared: { folder: FOLDER, hub: HUB, hubName: "laptop", code: "K7Q2", origin: "https://example.test",
         paused: false, sites: ["https://example.test"] }, waiting: [] },
     },
@@ -72,7 +74,19 @@
   document.getElementById("badge").hidden = !v.sharing;
   document.getElementById("debugbar").hidden = !v.sharing;
   document.getElementById("popupbox").classList.toggle("sharing", v.sharing);
-  document.getElementById("page").src = v.page;
+  // the real drawing of story BX23, which only draws in a tab's top page: here the fixture's frame stands for that page
+  const like = (real, own) => new Proxy(real, { get: (t, k) => {
+    if (k in own) return own[k]();
+    const value = Reflect.get(t, k, t);
+    return typeof value === "function" && !value.prototype ? value.bind(t) : value;
+  } });
+  const page = document.getElementById("page");
+  page.addEventListener("load", () => {
+    if (!v.pointer) return;
+    const view = like(page.contentWindow, { top: () => view });
+    (0, eval)("(" + FIXED_FUNCTIONS.showAgent + ")").call(like(page.contentDocument, { defaultView: () => view }), ...v.pointer);
+  });
+  page.src = v.page;
   const frame = document.getElementById("popup");
   frame.addEventListener("load", () => {
     const doc = frame.contentDocument;

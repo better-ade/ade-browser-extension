@@ -5,7 +5,10 @@
 // Story BX15: on a site not on the list yet, one press allows it and shares the tab.
 // Story BX17: each folder's "any site" switch, off unless the person turned it on, said plainly while it is on.
 // Story BX16: each folder's "always allow" switch, off unless the person turned it on; Resume while Stop holds the folder.
+// Story BX23: a button that lets the group the agent's own tabs are in have its name, an optional permission.
 import { originOf } from "./sites.js";
+
+const NAMING = Object.freeze({ permissions: ["tabGroups"] });
 
 function str(v) { return typeof v === "string" ? v : ""; }
 function origins(v) { return Array.isArray(v) ? v.filter((o) => typeof o === "string") : []; }
@@ -78,7 +81,10 @@ export function popupModel(state, tabOrigin = null) {
   const opening = !shared && named(s.opening) ? "Opening a tab for " + named(s.opening) + "." : "";
   const failed = named(s.failed) ? "No tab was shared with " + named(s.failed) + ": " + str(s.failed.error) + "." : "";
   const openingOf = opening ? { hub: str(s.opening.hub), folder: s.opening.folder } : null;
-  return { shared, items, others, trusting, opening, openingOf, failed, origin: here, error: str(s.error) };
+  // story BX23: only where a folder may open tabs of its own, and the name is not allowed yet
+  const opens = [...(shared ? [shared] : []), ...items, ...trusting].some((e) => e.trusted || e.automation) || others.length > 0;
+  const nameGroup = s.canName === true && opens ? "Name the agent's tab group ADE" : "";
+  return { shared, items, others, trusting, opening, openingOf, failed, nameGroup, origin: here, error: str(s.error) };
 }
 
 export function render(doc, root, model, actions) {
@@ -184,6 +190,11 @@ export function render(doc, root, model, actions) {
     parts.push(el("p", autoWarning(other.folder)), b);
   }
   for (const e of model.trusting || []) parts.push(...trustSwitch(e, e.hub));
+  if (model.nameGroup) {
+    const b = el("button", model.nameGroup);
+    b.addEventListener("click", () => actions.nameGroup());
+    parts.push(el("p", "Tabs the agent opens are in a tab group. To give it a name and a colour, your browser asks you first."), b);
+  }
   if (model.error) parts.push(el("p", model.error));
   root.replaceChildren(...parts);
 }
@@ -195,11 +206,15 @@ export async function createPopup({ chrome, document, root }) {
   async function activeTab() {
     try { const [tab] = await chrome.tabs.query({ active: true, currentWindow: true }); return tab; } catch (e) { return undefined; }
   }
+  // story BX23: a browser that can name a tab group and has not been allowed to yet
+  async function canName() {
+    try { return !(await chrome.permissions.contains(NAMING)); } catch (e) { return false; }
+  }
   async function refresh() {
-    const [state, tab] = await Promise.all([ask({ type: "state" }), activeTab()]);
-    const model = popupModel({ ...(state && typeof state === "object" ? state : {}), error }, originOf(tab && tab.url));
+    const [state, tab, name] = await Promise.all([ask({ type: "state" }), activeTab(), canName()]);
+    const model = popupModel({ ...(state && typeof state === "object" ? state : {}), canName: name, error }, originOf(tab && tab.url));
     render(document, root, model, { share: onShare, stop: onStop, allow: onAllow, allowAndShare: onAllowAndShare, remove: onRemove, anySite: onAnySite, automation: onAutomation,
-      trust: onTrust, resume: onResume });
+      trust: onTrust, resume: onResume, nameGroup: onNameGroup });
   }
   // shown: the origin the pressed button named (story BX15); a tab that has left it is not shared
   async function onShare(item, shown = null) {
@@ -259,6 +274,12 @@ export async function createPopup({ chrome, document, root }) {
     error = "";
     const r = await ask({ type: "resume", hub, folder });
     if (!r || !r.ok) error = (r && typeof r.error === "string" && r.error) || "the folder was not resumed";
+    await refresh();
+  }
+  // the press itself must ask; the background hears of the answer from the browser
+  async function onNameGroup() {
+    error = "";
+    try { await chrome.permissions.request(NAMING); } catch (e) { error = "the browser did not allow the group's name"; }
     await refresh();
   }
   async function onStop(hub, folder) {

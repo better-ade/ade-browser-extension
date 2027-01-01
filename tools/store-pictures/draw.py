@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Draws ADE Browser's icons and its Chrome Web Store pictures (story BX11), so they can be made again.
+"""Draws ADE Browser's Chrome Web Store pictures (story BX11), so they can be made again.
 
     python3 tools/store-pictures/draw.py
 
-- extension/icons/icon16.png, icon48.png, icon128.png: drawn here with Pillow.
+- The icons are not drawn here: they are the ADE logo, from ade-terminal's brand/logo.svg (0.2.0).
 - extension/store/promo-tile.png (440x280) and screenshot-1..3.png (1280x800): local fixture pages in this folder,
   taken in a headless Google Chrome or Brave (CHROME=/path/to/browser picks one). The popup in the screenshots is the
   real popup.html, drawn by the real popup.js from a made-up state; the page behind it is a fixture on example.test.
@@ -22,48 +22,13 @@ import sys
 import tempfile
 import threading
 
-from PIL import Image, ImageDraw
+from PIL import Image
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parent.parent
-ICONS = REPO / "extension" / "icons"
 STORE = REPO / "extension" / "store"
 SERVED = ("/extension/", "/tools/store-pictures/")
 ROOTS = (REPO / "extension", HERE)  # the fixture pages, and the real popup and icons they show
-
-NAVY = (31, 58, 95, 255)
-WHITE = (255, 255, 255, 255)
-AMBER = (242, 177, 52, 255)
-
-
-def icon(size):
-    """A navy rounded square holding a browser window (one tab, a top bar) with an amber dot: the agent working in it."""
-    if size == 16:  # drawn pixel by pixel: a shrunk drawing is a blur at 16 px
-        img = Image.new("RGBA", (16, 16), (0, 0, 0, 0))
-        d = ImageDraw.Draw(img)
-        d.rounded_rectangle([0, 0, 15, 15], radius=3, fill=NAVY)
-        d.rectangle([3, 4, 7, 5], fill=WHITE)        # the tab
-        d.rectangle([3, 5, 12, 6], fill=WHITE)       # the top bar
-        d.rectangle([3, 5, 12, 12], outline=WHITE)   # the window
-        d.rectangle([8, 8, 10, 10], fill=AMBER)      # the agent
-        return img
-    scale = 8  # drawn large, then shrunk, for smooth edges
-    big = size * scale
-    img = Image.new("RGBA", (big, big), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    pad = {48: 2, 128: 16}[size] * scale  # the store's 128 px icon: 96 px of artwork, 16 px clear around it
-    box = big - 2 * pad
-    u = box / 100
-    d.rounded_rectangle([pad, pad, pad + box - 1, pad + box - 1], radius=int(22 * u), fill=NAVY)
-    stroke = int(7 * u)
-    x0, y0, x1, y1 = pad + 18 * u, pad + 32 * u, pad + 82 * u, pad + 80 * u
-    d.rounded_rectangle([x0 + 2 * u, pad + 22 * u, pad + 46 * u, y0 + 4 * u], radius=int(4 * u), fill=WHITE)  # the tab
-    d.rounded_rectangle([x0, y0, x1, y1], radius=int(7 * u), outline=WHITE, width=stroke)          # the window
-    d.rectangle([x0, y0 + stroke / 2, x1, y0 + 14 * u], fill=WHITE)                                 # the top bar
-    r = 9 * u
-    cx, cy = pad + 61 * u, pad + 60 * u
-    d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=AMBER)                                          # the agent
-    return img.resize((size, size), Image.LANCZOS)
 
 
 class FixtureHandler(http.server.SimpleHTTPRequestHandler):
@@ -125,13 +90,7 @@ def shot(browser, profile, url, out, width, height, work):
 
 
 def main():
-    ICONS.mkdir(exist_ok=True)
     STORE.mkdir(exist_ok=True)
-    for size in (16, 48, 128):
-        out = ICONS / f"icon{size}.png"
-        icon(size).save(out, optimize=True)
-        print("wrote", out.relative_to(REPO))
-
     browser = find_browser()
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(FixtureHandler, directory=str(REPO)))
     threading.Thread(target=server.serve_forever, daemon=True).start()

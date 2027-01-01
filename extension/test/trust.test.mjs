@@ -1124,6 +1124,7 @@ test("own_tab_in_chrome", async (t) => {
     const seen = await c.run(`chrome.tabs.get(${tab})`);
     assert.equal(seen.active, false);
     assert.equal(seen.url, undefined, "Chrome gives no address without the permission");
+    assert.notEqual(seen.groupId, -1, "in a tab group with no tabGroups permission (story BX23)");
     const snap = await c.t.command("snapshot", {});
     assert.equal(snap.ok, true, JSON.stringify(snap));
     assert.match(JSON.stringify(snap.result), /own tab/);

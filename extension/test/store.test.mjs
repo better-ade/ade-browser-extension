@@ -24,7 +24,7 @@ const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
 
 // the files the extension runs, in the zip's fixed order: a new file is a reviewed change to this list
 const SHIPS = ["act.js", "background.js", "cdp-policy.js", "gate.js", "icons/icon128.png", "icons/icon16.png", "icons/icon48.png",
-  "manifest.json", "popup.html", "popup.js", "read.js", "sites.js"];
+  "manifest.json", "popup.html", "popup.js", "read.js", "show.js", "sites.js"];
 
 // git here, and bin/pack under test, read no one's own git config: a global ignore list, hook or signing setting
 // changes nothing. The names are only labels for the scratch commits.
@@ -364,9 +364,9 @@ test("listing_complete", async (t) => {
   });
   await t.test("one justification for each permission in the manifest, checked both ways", () => {
     const j = sections(s.get("Permission justifications"), "### ");
-    assert.deepEqual([...j.keys()].sort(), [...MANIFEST.permissions].sort());
+    assert.deepEqual([...j.keys()].sort(), [...MANIFEST.permissions, ...MANIFEST.optional_permissions].sort());
     for (const [k, v] of j) assert.ok(v.length >= 60, "a justification for " + k);
-    for (const k of ["host_permissions", "optional_permissions", "optional_host_permissions", "content_scripts"]) {
+    for (const k of ["host_permissions", "optional_host_permissions", "content_scripts"]) {
       assert.ok(!Object.prototype.hasOwnProperty.call(MANIFEST, k), "the manifest asks for no " + k + " to justify");
     }
   });

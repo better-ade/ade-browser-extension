@@ -39,7 +39,7 @@ test("no_dynamic_code_and_one_cdp_door", async (t) => {
   const files = shipped();
   await t.test("the shipped files are the expected ones", () => {
     assert.deepEqual(files, ["background.js", "cdp-policy.js", "gate.js", "icons/icon128.png", "icons/icon16.png", "icons/icon48.png",
-      "manifest.json", "package.json", "popup.html", "popup.js", "read.js", "sites.js"].concat("act.js").sort());
+      "manifest.json", "package.json", "popup.html", "popup.js", "read.js", "show.js", "sites.js"].concat("act.js").sort());
   });
   await t.test("no dynamic code and no remote script", () => {
     const banned = [
